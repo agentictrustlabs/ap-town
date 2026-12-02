@@ -85,7 +85,7 @@ describe('/health names the KB without credentials (fix-up 4 sweep)', () => {
   it('no userinfo or query string of GRAPHDB_QUERY_URL in the public answer', async () => {
     const res = await app.request('/health', {}, { GRAPHDB_QUERY_URL: 'https://u:PASSsecret7@graphdb.example/repositories/kb?token=TOKENsecret8' } as never);
     const body = JSON.stringify(await res.json());
-    expect(body).toContain('graphdb.example/repositories/kb');
-    expect(body).not.toMatch(/PASSsecret7|TOKENsecret8/);
+    expect(body).toContain('"kb":"https://graphdb.example"');
+    expect(body).not.toMatch(/PASSsecret7|TOKENsecret8|repositories/);
   });
 });

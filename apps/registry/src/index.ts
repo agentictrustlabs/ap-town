@@ -15,6 +15,7 @@ import { cors } from 'hono/cors';
 import { createStandardA2aServer, type AgentCardV1, type MessageV1, type PartV1 } from '@agenticprimitives/a2a/standard';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { withRedaction } from '@ap-town/redact';
 
 // ── The claimed-capability tier (capability-architecture.md §2 `aps:claimsCapability`) ──────────────────
 // An endorsement rides the ATTESTATION rail (relayable, issuer signs only) with:
@@ -1077,4 +1078,5 @@ app.get(ACP_REGISTRY_PATH, async (c) => {
 
 app.get('/', (c) => c.json({ service: 'demo-discovery-a2a', card: '/.well-known/agent-card.json', ard: { manifest: ARD_WELL_KNOWN_PATH, search: 'POST /search', explore: 'POST /explore', agents: 'GET /agents' }, acpRegistry: ACP_REGISTRY_PATH, discover: 'POST /discover {query?, intent?:{need,skills?,geo?,languages?,regions?,focusAreas?}, mandates?:{requireRegistered?,requireShaclConforms?,requireKind?,requireSkill?,requireSkillId?,requireLanguage?,requireRegion?,requireAttestation?,requireRelationship?,geo?}}', trust: 'GET /trust?key=', agent: 'GET /agent?key=', custody: 'POST /custody {subjectAgents,credential}' }));
 
-export default app;
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction(app);

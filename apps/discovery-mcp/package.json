@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ap-town/redact": "workspace:*",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.48",
     "hono": "4.13.0",
     "sparqljs": "3.7.4"

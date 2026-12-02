@@ -28,7 +28,9 @@ import {
   type SmartAgentCardBindingV1,
 } from '@agenticprimitives/agent-profile/a2a';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
-import { publicError } from '../../naming/worker/errors.js';
+import { redactScript, addRedactionConfig } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 import { cardFor, townOf } from '../worker/index.js';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
@@ -42,9 +44,6 @@ const chainId = Number(process.env.CHAIN_ID ?? 34348);
 const dry = process.argv.includes('--dry-run');
 const newKey = process.argv.includes('--new-key');
 const RPC = process.env.RPC_URL ?? process.env.FEDERATION_RPC_URL;
-// A failure is printed through `publicError`: viem's errors carry the request URL, and the RPC URL carries the chain
-// gateway's token (fix-up 4).
-process.on('uncaughtException', (e) => { console.error(`failed: ${publicError(e, { RPC_URL: RPC })}`); process.exit(1); });
 if (!RPC) { console.error('RPC_URL is required — the binding is verified on chain before it is written'); process.exit(2); }
 
 const KEY_FILE = `${process.env.AP_TOWN_SECRETS ?? '../../.secrets'}/town-card-signing-key.local.json`;
@@ -70,6 +69,7 @@ if (!newKey && existsSync(KEY_FILE)) {
   if (!dry) { writeFileSync(KEY_FILE, `${JSON.stringify(keyDoc, null, 2)}\n`, { mode: 0o600 }); }
   console.log(`  key: NEW, kid ${keyDoc.kid} — a new thumbprint means a new binding; the old one stops matching`);
 }
+addRedactionConfig({ CARD_SIGNING_PRIVATE_KEY_D: String(keyDoc.privateJwk.d ?? '') });
 if (keyDoc.kid !== (await jwkThumbprint(keyDoc.publicJwk))) { console.error('  the stored kid is not the thumbprint of the stored public key — refusing to sign'); process.exit(1); }
 const privateKey = await crypto.subtle.importKey('jwk', keyDoc.privateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
 

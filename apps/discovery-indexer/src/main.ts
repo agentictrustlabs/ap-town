@@ -10,6 +10,9 @@ import { storeFromEnv } from './store.js';
 import { PROJECTORS } from './projectors.js';
 import { publicError } from './errors.js';
 import type { Address } from 'viem';
+import { redactScript } from '@ap-town/redact';
+// Everything this process prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 // Minimal .env loader (no dependency): fill .env (gitignored), run `pnpm index`. Never overwrites an
 // already-set env var, so CI/shell env wins.

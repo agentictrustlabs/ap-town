@@ -214,6 +214,7 @@ async function agentPassages(env: Env, nodes: AgentNode[]): Promise<number | 'un
 /** The service binding that serves `host` per `LANE_ROUTES` (exact host or `*.suffix`), or null for an external host. */
 // The shared resolver (packages/town-model/src/lanes.ts) — re-exported because this app's tests name it here.
 import { laneBindingFor } from '@ap-town/town-model';
+import { withRedaction } from '@ap-town/redact';
 export { laneBindingFor };
 
 function shelfDeps(env: Env): ShelfDeps | null {
@@ -300,7 +301,8 @@ app.get('/', (c) => c.json({ service: 'demo-discovery-indexer', project: 'POST /
 
 // fetch + scheduled (cron): the watcher reacts to on-chain naming/registry/custody events every tick.
 interface QueueMessage { body: unknown; ack(): void; retry(): void }
-export default {
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction({
   fetch: app.fetch,
   // Spec 413 — shelf hints from the agent Worker's Library acts (`{owner, entryId}` after a publish or a visibility
   // change). A malformed hint is acked and dropped (retrying it cannot make it well-formed); a transport failure retries.
@@ -320,4 +322,4 @@ export default {
   async scheduled(_event: unknown, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<void> {
     ctx.waitUntil(watchTick(env).then((r) => console.log('[watch]', JSON.stringify(r))));
   },
-};
+});

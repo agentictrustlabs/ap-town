@@ -4,6 +4,7 @@
 // and kind), what (the method), how it went, how long the upstream took — served at `GET /ops/summary` for the Pulse.
 import { isAllowed, isWrite, CACHE_TTL_S, injectEstimateGasCap, type Rpc } from './config';
 import type { Sample } from './ops';
+import { withRedaction } from '@ap-town/redact';
 export { RateLimiter } from './ratelimit';
 export { ChainOpsDO } from './ops-do';
 export type { ChainGatewayOpsSummaryV1 } from './ops';
@@ -53,7 +54,8 @@ export function cacheKey(origin: string, method: string, paramsHash: string): st
   return `https://cache/${encodeURIComponent(new URL(origin).host)}/${method}/${paramsHash}`;
 }
 
-export default {
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction({
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     // CORS: browser apps call this RPC directly for read-only eth_call. Auth is the ?k= URL token,
     // never a cookie, so reflecting the Origin is safe — a stolen response is read-only and the token
@@ -142,4 +144,4 @@ export default {
     for (const [k, v] of Object.entries(cors)) h.set(k, v);
     return new Response(res.body, { status: res.status, headers: h });
   },
-};
+});

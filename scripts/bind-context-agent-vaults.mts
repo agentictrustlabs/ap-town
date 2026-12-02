@@ -21,10 +21,15 @@ import { createPublicClient, http, keccak256, toBytes, type Address, type Hex } 
 import { privateKeyToAccount } from 'viem/accounts';
 import { readFileSync } from 'node:fs';
 import { CONTRACTS as contracts } from '@agenticprimitives/contracts/deployments/faithchain';
+import { redactScript, addRedactionConfig, envFileEntries } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const MCP = process.env.VAULT_URL ?? 'https://mcp.faithnet.io';
 const PERSONA = process.env.CUSTODIAN_PERSONA ?? `${process.env.HOME}/skills/.personas/demo-admin.json`;
-const envLines = readFileSync('.env.ops.local', 'utf8').split('\n');
+const envText = readFileSync('.env.ops.local', 'utf8');
+addRedactionConfig(envFileEntries(envText));
+const envLines = envText.split('\n');
 const envOf = (k: string): string => (envLines.find((l) => l.startsWith(`${k}=`)) ?? '').slice(k.length + 1).replace(/^'|'$/g, '');
 const j = async (r: Response): Promise<Record<string, unknown>> => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: t.slice(0, 200) }; } };
 
@@ -34,7 +39,9 @@ const names = [...(cfg.town ? [cfg.town] : []), ...Object.values(cfg.estates ?? 
 if (!names.length) throw new Error('CONTEXT_AGENTS names no agent');
 
 const pub = createPublicClient({ transport: http(`https://rpc.faithnet.io?k=${envOf('CHAIN_APP_TOKEN_CHARTER')}`) });
-const custodian = privateKeyToAccount(JSON.parse(readFileSync(PERSONA, 'utf8')).eoaPrivateKey as Hex);
+const custodianKey = JSON.parse(readFileSync(PERSONA, 'utf8')).eoaPrivateKey as Hex;
+addRedactionConfig({ CUSTODIAN_PRIVATE_KEY: custodianKey });
+const custodian = privateKeyToAccount(custodianKey);
 // EIP-191 over the digest — the rail a wallet signs on, and the one the agent's ERC-1271 accepts from a custodian.
 const sign = (digest: Hex): Promise<Hex> => custodian.signMessage({ message: { raw: digest } });
 

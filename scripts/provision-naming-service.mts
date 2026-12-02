@@ -22,13 +22,12 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { AgentAccountClient, buildExecuteBatchCallData, type ContractCall } from '@agenticprimitives/agent-account';
 import { buildDeclareAgentTypeCalls, buildTypedClaimCalls, generateClaimSecret, SUBREGISTRY_MIN_COMMIT_AGE_SECONDS, namehash, agentNameUniversalResolverAbi, agentProfileResolverTypeAbi } from '@agenticprimitives/agent-naming';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
-import { publicError } from '../apps/naming/worker/errors';
+import { redactScript, addRedactionConfig } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';
 const RPC = process.env.RPC_URL ?? '';
-// A failure is printed through `publicError`: viem's errors carry the request URL, and the RPC URL carries the chain
-// gateway's token (fix-up 4).
-process.on('uncaughtException', (e) => { console.error(`failed: ${publicError(e, { RPC_URL: RPC })}`); process.exit(1); });
 if (!RPC) throw new Error('RPC_URL (a chain-gateway URL with a write-capable token) is required');
 const CHAIN_ID = 34348;
 const KEY_FILE = '.townclerk-key.local.json';
@@ -39,6 +38,7 @@ const d = getDeployments('faithchain') as unknown as Record<string, Address> & {
 let key: Hex;
 if (existsSync(KEY_FILE)) key = (JSON.parse(readFileSync(KEY_FILE, 'utf8')) as { privateKey: Hex }).privateKey;
 else { key = generatePrivateKey(); writeFileSync(KEY_FILE, JSON.stringify({ privateKey: key, note: 'the town clerk — custodian of the naming service and its treasury (spec 431). Never commit.' }, null, 2), { mode: 0o600 }); }
+addRedactionConfig({ CLERK_PRIVATE_KEY: key });
 const clerk = privateKeyToAccount(key);
 console.log(`clerk custodian ${clerk.address}`);
 

@@ -16,14 +16,13 @@ import {
   decodeProtectedHeader, verifySmartAgentCardBinding, generateA2ACardSigningKey,
 } from '@agenticprimitives/agent-profile/a2a';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
-import { publicError } from '../../naming/worker/errors.js';
+import { redactScript } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const origin = (arg('origin') ?? 'https://town.faithnet.io').replace(/\/$/, '');
 const RPC = process.env.RPC_URL ?? process.env.FEDERATION_RPC_URL;
-// A failure is printed through `publicError`: viem's errors carry the request URL, and the RPC URL carries the chain
-// gateway's token (fix-up 4).
-process.on('uncaughtException', (e) => { console.error(`failed: ${publicError(e, { RPC_URL: RPC })}`); process.exit(1); });
 if (!RPC) { console.error('RPC_URL is required — claim 4 is an on-chain read'); process.exit(2); }
 const ERC1271 = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'h', type: 'bytes32' }, { name: 's', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
 const pub = createPublicClient({ transport: http(RPC) });

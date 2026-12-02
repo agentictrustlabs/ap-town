@@ -8,6 +8,7 @@ import { TOOLS, findServices, getService, listTopics } from './catalog.js';
 import { RegistryError } from './ard-client.js';
 import { discoverAgents, inspectAgent, invokeAgent, continueTask, getTaskTool, type GatewayEnv } from './gateway/tools.js';
 import { CONNECTOR } from './whitelabel.js';
+import { withRedaction } from '@ap-town/redact';
 
 export interface Env extends GatewayEnv { LIMITER?: { limit(opts: { key: string }): Promise<{ success: boolean }> } }
 
@@ -80,4 +81,5 @@ app.post('/mcp', async (c) => {
   return res === null ? c.body(null, 202) : c.json(res as unknown as Record<string, unknown>);
 });
 
-export default app;
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction(app);

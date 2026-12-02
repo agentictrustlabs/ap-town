@@ -24,6 +24,9 @@ import { checkSessionWireShape, delegationToWire, skillSelector } from '@agentic
 import { STANDARD_SURFACE_SKILL } from '@agenticprimitives/a2a/standard';
 import { toHex, type Address, type Hex } from 'viem';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { redactScript, addRedactionConfig, envFileEntries } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const HOME = 'https://www.faithnet.me';
 const CHAIN = 34348;
@@ -42,6 +45,7 @@ if (!/^0x[0-9a-f]{40}$/.test(TARGET) || !Number.isFinite(DAYS) || DAYS <= 0) {
 }
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250) }; } };
 const note = JSON.parse(readFileSync('demo/gateway.faithnet.json', 'utf8')) as { service: { name: string; sa: Address } };
+addRedactionConfig(envFileEntries(readFileSync(ENV, 'utf8')));
 const env = Object.fromEntries(readFileSync(ENV, 'utf8').split('\n').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
 const key = (env.GATEWAY_EOA ?? '').toLowerCase() as Address;
 if (!/^0x[0-9a-f]{40}$/.test(key)) throw new Error('GATEWAY_EOA missing in .env.gateway.local');

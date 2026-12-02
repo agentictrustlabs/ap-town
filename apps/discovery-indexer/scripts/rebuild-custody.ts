@@ -16,6 +16,9 @@ import { createPublicClient, http, type Address } from 'viem';
 import { DiscoveryIndexer, type IndexerConfig } from '../src/indexer.js';
 import { SparqlGraphStore, repositoryEndpoint } from '../src/store.js';
 import { publicError, redactUrl } from '../src/errors.js';
+import { redactScript } from '@ap-town/redact';
+// Everything this process prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const env = process.env;
 // Nothing this script prints carries a configured URL whole: the RPC URLs hold the chain gateway's token and GraphDB's

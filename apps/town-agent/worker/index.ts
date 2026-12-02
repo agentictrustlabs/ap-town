@@ -21,6 +21,7 @@ import { PENDING_KEY, SESSION_KEY, SIGNED_OUT_KEY } from '../app/session-keys';
 import { cardContentDigest } from '@agenticprimitives/agent-profile/a2a';
 import faithchainRelease from '../released/faithchain-card.json';
 import { resolveAgentCard, createStandardA2aClient } from '@agenticprimitives/a2a/standard';
+import { withRedaction } from '@ap-town/redact';
 export { HeartbeatDO } from './pulse';
 
 interface Env {
@@ -800,7 +801,8 @@ export async function takeSample(env: Env, town: TownManifest): Promise<number> 
 }
 
 
-export default {
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction({
   // The portal's own clock samples what it can read without a credential: the service probes, the two gateways'
   // rollups, each estate's heartbeat. Infrastructure, cost and performance are the town MCP's three cadences on its
   // own Worker — this one holds no provider credential and reaches no provider (spec 437 §4).
@@ -876,4 +878,4 @@ export default {
     }
     return env.ASSETS.fetch(req);
   },
-};
+});

@@ -20,6 +20,7 @@
 import { Hono } from 'hono';
 import { TOWNS, attributeCost, attributeResource, dropSupersededCostRows, type CostMonthV1, type CostSampleV1, type InfraSampleV1, type ResourceOwnershipV1, type TownManifest } from '@ap-town/town-model';
 import { collectCostPass, collectHourlyPass, collectStatusPass, type InfraEnv, type InfraPass } from './infra/passes';
+import { withRedaction } from '@ap-town/redact';
 
 export interface Env extends InfraEnv {
   TOWN: string;
@@ -291,12 +292,13 @@ app.post('/mcp', async (c) => {
 
 app.all('*', (c) => c.json({ error: 'not found' }, 404));
 
-export default {
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction({
   async scheduled(ev: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(runPass(env, ev.cron === CRON_HOURLY ? 'hourly' : ev.cron === CRON_COST ? 'cost' : 'status'));
   },
   fetch: app.fetch,
-};
+});
 
 /** A cost row summed over its SKUs — what `rollup=sku` hands back: the day × resource × basis a reader groups by anyway. */
 export type CostRollupRow = { platform: string; account: string; day: string; resource: string; scope: string | null; basis: string; amountMicroUsd: number; at: number; ok: number; asOf: string; complete: number; error: string | null };

@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ap-town/redact": "workspace:*",
     "@ap-town/town-model": "workspace:*",
     "hono": "4.13.0"
   },

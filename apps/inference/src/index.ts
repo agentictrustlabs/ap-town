@@ -13,6 +13,7 @@ import { createFetchOpenAiCompatClient, type OpenAiCompatLike } from '@agenticpr
 import type { Address } from 'viem';
 import { kvPolicyStore, kvPrincipalResolver, seededPolicy, type PolicyEnv } from './policy-store.js';
 import { vaultReceiptLedger, vaultLedgerReadiness, type VaultLedgerEnv } from './vault-ledger.js';
+import { withRedaction } from '@ap-town/redact';
 export { BudgetDO } from './budget-do.js';
 
 export interface Env extends PolicyEnv, VaultLedgerEnv {
@@ -115,7 +116,8 @@ function sse(run: (emit: (e: StreamEventV1) => void) => Promise<unknown>, chunks
   return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' } });
 }
 
-export default {
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction({
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -184,7 +186,7 @@ export default {
 
     return json({ error: 'not found', doors: ['POST /v1/generate', 'POST /v1/chat/completions', 'GET /v1/models', 'GET /v1/ops/summary', 'GET /healthz'] }, 404);
   },
-};
+});
 
 /** The Worker-wide summary: every principal's rollup, merged; `estate` narrows to the receipts attributed to one estate. */
 export function mergeSummaries(parts: InferenceOpsSummaryV1[], window: { from: string; to: string }, estate: string | null): InferenceOpsSummaryV1 {

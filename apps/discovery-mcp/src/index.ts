@@ -9,14 +9,15 @@ import { cors } from 'hono/cors';
 import { kbSchema } from './kb-schema.js';
 import { retrievePassages } from './retrieve.js';
 import { searchAgents, searchAgentsPage, lookupAgents, getAgent, getOfferings, getTrustFabric, listNames, listAgentsByContext, describeTerm, listShapes, checkCustody, runKbQuery, runKbConstruct, getFacets, SEARCH_MAX_LIMIT, InputBoundError, type Env } from './graphdb.js';
+import { withRedaction } from '@ap-town/redact';
 
 const app = new Hono<{ Bindings: Env }>();
 app.use('*', cors());
 
-// The configured KB URL is named by host and path only: never its userinfo or query string (fix-up 4).
-app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-mcp', kb: shownUrl(c.env.GRAPHDB_QUERY_URL) }));
-function shownUrl(raw: string | undefined): string | null {
-  try { const u = new URL(String(raw ?? '')); return `${u.protocol}//${u.host}${u.pathname}`; } catch { return null; }
+// The configured KB URL is named by scheme and host only: its path, userinfo and query string can each hold a key.
+app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-mcp', kb: shownOrigin(c.env.GRAPHDB_QUERY_URL) }));
+function shownOrigin(raw: string | undefined): string | null {
+  try { const u = new URL(String(raw ?? '')); return `${u.protocol}//${u.host}`; } catch { return null; }
 }
 
 // Read-only SPARQL passthrough for the admin KB browser (T-box / C-box / A-box navigation). The KB is
@@ -277,4 +278,5 @@ app.post('/mcp', async (c) => {
 
 app.get('/', (c) => c.json({ service: 'demo-discovery-mcp', tools: TOOLS.map((t) => t.name), rest: ['/search?q=', '/names?limit=', '/agents?appContext=&orgRole=', '/agent?key=', '/offerings?key=', '/trust?key=', 'POST /lookup {agents:[0x…]}', 'POST /custody {subjectAgents,credential}'], mcp: 'POST /mcp' }));
 
-export default app;
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction(app);

@@ -13,6 +13,7 @@ import {
   addressView, coinsView, displayManyView, displayView, estatesOf, nameView, nameViewLocal, rootPage, rootPageLocal, searchView, searchViewLocal,
   townView, townViewLocal, namesLike, namesLikeLocal, type Ctx,
 } from './views';
+import { withRedaction } from '@ap-town/redact';
 
 interface Env {
   TOWN: string;
@@ -131,7 +132,8 @@ async function api(url: URL, env: Env): Promise<Response> {
   return fail(404, 'not_found');
 }
 
-export default {
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction({
   async fetch(req: Request, env: Env, exec: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     // A Home's sign-out passes through here, ahead of the app, so the page runs before anything restores a session.
@@ -156,4 +158,4 @@ export default {
     if (res.status === 200 && res.headers.get('cache-control')?.startsWith('public')) exec.waitUntil(cache.put(key, res.clone()));
     return res;
   },
-};
+});

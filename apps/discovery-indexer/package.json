@@ -16,6 +16,7 @@
     "rebuild-custody": "tsx scripts/rebuild-custody.ts"
   },
   "dependencies": {
+    "@ap-town/redact": "workspace:*",
     "@agenticprimitives/a2a": "0.0.0-alpha.50",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.48",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.48",

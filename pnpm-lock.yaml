@@ -66,6 +66,9 @@ importers:
       '@agenticprimitives/types':
         specifier: 1.0.0-alpha.48
         version: 1.0.0-alpha.48
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:packages/town-redact
       '@types/node':
         specifier: 22.19.19
         version: 22.19.19
@@ -83,6 +86,10 @@ importers:
         version: 4.1.8(@types/node@22.19.19)(vite@8.0.16(@types/node@22.19.19)(esbuild@0.28.2)(tsx@4.22.4)(yaml@2.9.1))
 
   apps/chain-gateway:
+    dependencies:
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 4.20260605.1
@@ -105,6 +112,9 @@ importers:
       '@agenticprimitives/mcp-protocol':
         specifier: 0.0.0-alpha.5
         version: 0.0.0-alpha.5
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
       hono:
         specifier: 4.13.0
         version: 4.13.0
@@ -157,6 +167,9 @@ importers:
       '@agenticprimitives/verifiable-credentials':
         specifier: 0.0.0-alpha.45
         version: 0.0.0-alpha.45(@agenticprimitives/ontology@1.0.0-alpha.48)(@agenticprimitives/types@1.0.0-alpha.48)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3))
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
       '@ap-town/town-model':
         specifier: workspace:*
         version: link:../../packages/town-model
@@ -188,6 +201,9 @@ importers:
       '@agenticprimitives/capability-claims':
         specifier: 0.0.0-alpha.48
         version: 0.0.0-alpha.48(@agenticprimitives/ontology@1.0.0-alpha.48)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3))
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
       hono:
         specifier: 4.13.0
         version: 4.13.0
@@ -212,6 +228,10 @@ importers:
         version: 3.114.17(@cloudflare/workers-types@4.20260605.1)(@types/node@22.19.19)
 
   apps/discovery-web:
+    dependencies:
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 4.20260605.1
@@ -240,6 +260,9 @@ importers:
       '@agenticprimitives/orchestration-openai-compat':
         specifier: 0.0.0-alpha.16
         version: 0.0.0-alpha.16(@agenticprimitives/orchestration@0.0.0-alpha.29(@agenticprimitives/types@1.0.0-alpha.48))
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
       viem:
         specifier: 2.52.2
         version: 2.52.2(typescript@5.7.3)(zod@3.22.3)
@@ -268,6 +291,9 @@ importers:
       '@agenticprimitives/contracts':
         specifier: 1.0.0-alpha.48
         version: 1.0.0-alpha.48(viem@2.52.2(typescript@5.7.3)(zod@3.22.3))
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
       '@ap-town/town-model':
         specifier: workspace:*
         version: link:../../packages/town-model
@@ -326,6 +352,9 @@ importers:
       '@agenticprimitives/types':
         specifier: 1.0.0-alpha.48
         version: 1.0.0-alpha.48
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
       '@noble/hashes':
         specifier: 2.2.0
         version: 2.2.0
@@ -363,6 +392,9 @@ importers:
       '@agenticprimitives/harness':
         specifier: 0.0.0-alpha.32
         version: 0.0.0-alpha.32(@agenticprimitives/agent-account@1.0.0-alpha.48(@agenticprimitives/connect-auth@1.0.0-alpha.48(@agenticprimitives/types@1.0.0-alpha.48)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3)))(@agenticprimitives/types@1.0.0-alpha.48)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3)))(@agenticprimitives/audit@1.0.0-alpha.48(@agenticprimitives/types@1.0.0-alpha.48))(@agenticprimitives/connect-auth@1.0.0-alpha.48(@agenticprimitives/types@1.0.0-alpha.48)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3)))(@agenticprimitives/key-custody@1.0.0-alpha.48(@agenticprimitives/audit@1.0.0-alpha.48(@agenticprimitives/types@1.0.0-alpha.48))(@agenticprimitives/connect-auth@1.0.0-alpha.48(@agenticprimitives/types@1.0.0-alpha.48)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3)))(@agenticprimitives/types@1.0.0-alpha.48)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3)))(@agenticprimitives/ontology@1.0.0-alpha.48)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3))
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
       '@ap-town/town-model':
         specifier: workspace:*
         version: link:../../packages/town-model
@@ -409,6 +441,9 @@ importers:
 
   apps/town-mcp:
     dependencies:
+      '@ap-town/redact':
+        specifier: workspace:*
+        version: link:../../packages/town-redact
       '@ap-town/town-model':
         specifier: workspace:*
         version: link:../../packages/town-model
@@ -434,6 +469,18 @@ importers:
       yaml:
         specifier: 2.9.1
         version: 2.9.1
+    devDependencies:
+      '@types/node':
+        specifier: ^22.7.0
+        version: 22.19.19
+      typescript:
+        specifier: 5.7.3
+        version: 5.7.3
+      vitest:
+        specifier: 4.1.8
+        version: 4.1.8(@types/node@22.19.19)(vite@8.0.16(@types/node@22.19.19)(esbuild@0.28.2)(tsx@4.22.4)(yaml@2.9.1))
+
+  packages/town-redact:
     devDependencies:
       '@types/node':
         specifier: ^22.7.0

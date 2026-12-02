@@ -12,6 +12,7 @@
     "deploy:faithnet": "pnpm build && wrangler deploy --env faithnet"
   },
   "dependencies": {
+    "@ap-town/redact": "workspace:*",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.48",
     "@agenticprimitives/contracts": "1.0.0-alpha.48",
     "@ap-town/town-model": "workspace:*",
