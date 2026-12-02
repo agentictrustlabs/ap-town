@@ -8,6 +8,7 @@ import { dirname } from 'node:path';
 import { CLASS, NS, PREDICATE, agentIri } from './ontology.js';
 import { iri, lit, num, bool, term, isIriRef } from './sparql-terms.js';
 import { CUSTODY_GRAPH, CUSTODY_MEMBER_CLASS, custodyMemberIri } from './custody.js';
+import { redactUrl } from './errors.js';
 
 /** A first-class CHILD node a facet projects alongside the agent (spec 286 Offerings). It is its OWN
  *  subject (deterministic IRI), `rdf:type`d, linked from the agent via `linkPredicate`, and carries its own
@@ -371,7 +372,7 @@ export class SparqlGraphStore implements AboxStore {
     const res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: stmt });
     if (!res.ok) throw new Error(`SPARQL update failed: ${res.status} ${await res.text().catch(() => '')}`);
   }
-  describe() { return `SPARQL/GraphDB → ${this.endpoint}${this.auth.user || this.auth.token || this.auth.gdbToken ? ' (authed)' : ' (no auth)'}`; }
+  describe() { return `SPARQL/GraphDB → ${redactUrl(this.endpoint)}${this.auth.user || this.auth.token || this.auth.gdbToken ? ' (authed)' : ' (no auth)'}`; }
 }
 
 export function storeFromEnv(): AboxStore {

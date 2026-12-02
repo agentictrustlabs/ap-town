@@ -5,6 +5,7 @@
 // by the SA. Adding a source = drop a FacetProjector here; the pipeline, store, and UI are unchanged.
 
 import { fetchTextBounded, type PushHostResolver } from '@agenticprimitives/a2a/standard';
+import { redactUrl } from './errors.js';
 import { parseCapabilityIds } from '@agenticprimitives/capability-claims';
 import { keccak256, toBytes, type Address, type Hex, type PublicClient } from 'viem';
 import { RESOLVER_ABI, NAME_REGISTRY_ABI, REGISTRY_ABI, REGISTRY_STATUS, PROFILE_RESOLVER_ABI, NAME_ATTR_RESOLVER_ABI, RELATIONSHIP_ABI, EDGE_STATUS } from './abi.js';
@@ -391,35 +392,37 @@ const offerings: FacetProjector = {
     const a2a = (await client.readContract({ address: nameResolver, abi: NAME_ATTR_RESOLVER_ABI, functionName: 'getString', args: [node, pred('a2aEndpoint')] }).catch(() => '')) as string;
     if (!a2a) return unknown();
     const url = `${a2a.replace(/\/$/, '')}/offerings?view=public`;
+    // A crawl reason names the URL by host and path only: never its userinfo or query string (fix-up 4).
+    const shown = redactUrl(url);
     // ONE deadline for the whole crawl, started before the host is resolved (audit P9-11, fix-up 4): the package's own
     // timer starts only after its resolution step, so resolution and fetch are both bound to this signal as well.
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(new Error(`${url} did not answer within ${CRAWL_TIMEOUT_MS} ms`)), CRAWL_TIMEOUT_MS);
+    const timer = setTimeout(() => deadline.abort(new Error(`${shown} did not answer within ${CRAWL_TIMEOUT_MS} ms`)), CRAWL_TIMEOUT_MS);
     const resolveHost = outbound?.resolveHost;
     const bounded = { ...outbound, ...(resolveHost ? { resolveHost: (h: string) => untilAborted(resolveHost(h), deadline.signal) } : {}) };
     try {
       // A record-derived URL: https only, no redirects, a deadline and a byte cap (P9-11) — the package's bounded fetch.
       const { res, text } = await fetchTextBounded((u, i) => fetch(u, { ...i, signal: i?.signal ? AbortSignal.any([i.signal, deadline.signal]) : deadline.signal }), url, { headers: { accept: 'application/json' } }, { timeoutMs: CRAWL_TIMEOUT_MS, maxBytes: CARD_BYTES_MAX, ...bounded });
-      if (!res.ok) return unknown(`crawl ${url} → HTTP ${res.status}`);
+      if (!res.ok) return unknown(`crawl ${shown} → HTTP ${res.status}`);
       const card = JSON.parse(text) as OfferingsCard;
-      if (typeof card !== 'object' || card === null) return unknown(`crawl ${url} → card is not an object`);
+      if (typeof card !== 'object' || card === null) return unknown(`crawl ${shown} → card is not an object`);
       // Single-tenant trust check: the host must claim exactly this SA, or we don't index its offerings.
       if (card.agentId !== undefined && (typeof card.agentId !== 'string' || card.agentId.toLowerCase() !== sa.toLowerCase())) {
-        return unknown(`crawl ${url} → agentId ${card.agentId} ≠ ${sa} (foreign-SA card; not indexed)`);
+        return unknown(`crawl ${shown} → agentId ${card.agentId} ≠ ${sa} (foreign-SA card; not indexed)`);
       }
       // A successful crawl REPLACES the agent's indexed offerings, so only a complete, well-formed list counts as one:
       // no `offerings` array, an entry that is not an object, or more entries than are indexed is "unknown" — the
       // store then keeps what it holds rather than deleting children on a partial read (ADR-0013).
       // A card that reports its own read FAILED (`ok: false`) is an observation that did not happen — unknown, never
       // "zero offerings", whatever list it carries (fix-up 3).
-      if (card.ok !== undefined && card.ok !== true) return unknown(`crawl ${url} → the card reports its read failed`);
-      if (!Array.isArray(card.offerings)) return unknown(`crawl ${url} → card has no offerings list`);
-      if (card.offerings.length > CARD_OFFERINGS_MAX) return unknown(`crawl ${url} → ${card.offerings.length} offerings, over the ${CARD_OFFERINGS_MAX} indexed`);
-      if (!card.offerings.every((o) => typeof o === 'object' && o !== null && !Array.isArray(o))) return unknown(`crawl ${url} → an offering is not an object`);
+      if (card.ok !== undefined && card.ok !== true) return unknown(`crawl ${shown} → the card reports its read failed`);
+      if (!Array.isArray(card.offerings)) return unknown(`crawl ${shown} → card has no offerings list`);
+      if (card.offerings.length > CARD_OFFERINGS_MAX) return unknown(`crawl ${shown} → ${card.offerings.length} offerings, over the ${CARD_OFFERINGS_MAX} indexed`);
+      if (!card.offerings.every((o) => typeof o === 'object' && o !== null && !Array.isArray(o))) return unknown(`crawl ${shown} → an offering is not an object`);
       const list = card.offerings as CardOffering[];
       // Every entry must name its skill: an entry without a usable `skillId` cannot be indexed, and a list with one
       // dropped is a partial list — "unknown", never a replacement that deletes the children it would have kept.
-      if (!list.every((o) => cardText(o.skillId)?.trim())) return unknown(`crawl ${url} → an offering has no usable skillId`);
+      if (!list.every((o) => cardText(o.skillId)?.trim())) return unknown(`crawl ${shown} → an offering has no usable skillId`);
       const observedAt = cardInstant(card.observedAt) ?? Math.floor(Date.now() / 1000);
       const cardDigest = await digestOf(text);
       const children: ProjectedChildNode[] = list.map((o) => {
@@ -453,8 +456,8 @@ const offerings: FacetProjector = {
       // freshness per link predicate rather than assuming hasOffering is the only one.
       return { kind: 'offerings', present: true, shapeIri: SHAPE.Offering, conforms: true, data: { [PREDICATE.sourceEndpoint]: a2a, [PREDICATE.observedAt]: observedAt }, children, childLink: PREDICATE.hasOffering };
     } catch (e) {
-      if (deadline.signal.aborted) return unknown(`crawl ${url} → did not answer within ${CRAWL_TIMEOUT_MS} ms`);
-      return unknown(`crawl ${url} → ${String((e as Error)?.message ?? e)}`);
+      if (deadline.signal.aborted) return unknown(`crawl ${shown} → did not answer within ${CRAWL_TIMEOUT_MS} ms`);
+      return unknown(`crawl ${shown} → ${String((e as Error)?.message ?? e).split(url).join(shown)}`);
     } finally {
       clearTimeout(timer);
     }

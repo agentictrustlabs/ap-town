@@ -246,3 +246,14 @@ describe('one crawl deadline covers host resolution and the fetch (audit P9-11, 
     expect((await p).present).toBe(false);
   });
 });
+
+describe('a crawl reason names the URL by host and path only (fix-up 4 sweep)', () => {
+  it('no userinfo or query string from the on-chain endpoint reaches the reason', async () => {
+    vi.stubGlobal('fetch', async () => new Response('nope', { status: 500 }));
+    const off = PROJECTORS.find((p) => p.kind === 'offerings')!;
+    const f = await off.project({ client: { readContract: async () => 'https://who:PASSsecret3@host.example/a2a?k=TOKENsecret4' }, nameResolver: '0x' + '00'.repeat(20), sa: SA, node: '0x' + '00'.repeat(32), chainId: 34348 } as never);
+    expect(f.present).toBe(false);
+    expect(f.pending).toContain('host.example/a2a');
+    expect(f.pending).not.toMatch(/PASSsecret3|TOKENsecret4/);
+  });
+});

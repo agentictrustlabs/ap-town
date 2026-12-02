@@ -8,6 +8,7 @@ import { lookup } from 'node:dns/promises';
 import { DiscoveryIndexer, type IndexerConfig } from './indexer.js';
 import { storeFromEnv } from './store.js';
 import { PROJECTORS } from './projectors.js';
+import { publicError } from './errors.js';
 import type { Address } from 'viem';
 
 // Minimal .env loader (no dependency): fill .env (gitignored), run `pnpm index`. Never overwrites an
@@ -63,7 +64,11 @@ console.log(`[agent-indexer] chain ${cfg.chainId} · TLDs [${cfg.tlds.join(', ')
 console.log(`[agent-indexer] projectors: ${PROJECTORS.map((p) => p.kind).join(', ')}`);
 
 const t0 = Date.now();
-const { count, registered, custodyTokens, nodes, rejected, unwritten } = await new DiscoveryIndexer(cfg, store).run();
+// A failure is printed through `publicError`: viem's errors carry the request URL, and the RPC URLs carry a token.
+const { count, registered, custodyTokens, nodes, rejected, unwritten } = await new DiscoveryIndexer(cfg, store).run().catch((e: unknown) => {
+  console.error('[agent-indexer] failed:', publicError(e, [cfg.rpcUrl, cfg.logsRpcUrl, process.env.GRAPHDB_URL]));
+  return process.exit(1);
+});
 const ms = Date.now() - t0;
 
 console.log(`\n[agent-indexer] projected ${count} named Smart Agents (${registered} with a registry entry, ${custodyTokens} custody tokens) in ${ms} ms`);

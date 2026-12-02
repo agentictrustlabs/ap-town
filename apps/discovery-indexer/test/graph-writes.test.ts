@@ -260,3 +260,11 @@ describe('the write read-back finds the repository under any statements URL (fix
     expect(store.unwritten.map((u) => u.smartAgent)).toEqual([A]);
   });
 });
+
+describe('the store describes its endpoint without credentials (fix-up 4 sweep)', () => {
+  it('no userinfo or query string in describe()', () => {
+    const d = new SparqlGraphStore('https://u:PASSsecret1@graphdb.example/repositories/kb/statements?token=TOKENsecret2', { user: 'u', password: 'p' }).describe();
+    expect(d).toContain('graphdb.example/repositories/kb/statements');
+    expect(d).not.toMatch(/PASSsecret1|TOKENsecret2|token=/);
+  });
+});
