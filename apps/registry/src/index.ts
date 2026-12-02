@@ -15,6 +15,7 @@ import { cors } from 'hono/cors';
 import { createStandardA2aServer, type AgentCardV1, type MessageV1, type PartV1 } from '@agenticprimitives/a2a/standard';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { withRedaction, clip } from '@ap-town/redact';
 
 // ── The claimed-capability tier (capability-architecture.md §2 `aps:claimsCapability`) ──────────────────
 // An endorsement rides the ATTESTATION rail (relayable, issuer signs only) with:
@@ -293,7 +294,7 @@ app.post('/a2a', async (c) => {
         if (!need) { await ctx.reply([{ text: 'Say what you need — a topic, a capability, or both. A listing is a fact, not a permission.' }]); return; }
         const res = await app.request('/search', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: { text: need } }) }, c.env);
         const body = (await res.json()) as { results?: Array<Record<string, unknown>>; error?: unknown };
-        if (!res.ok) { await ctx.reply([{ text: `The search could not run: ${JSON.stringify(body.error ?? body).slice(0, 200)}` }]); return; }
+        if (!res.ok) { await ctx.reply([{ text: `The search could not run: ${clip(JSON.stringify(body.error ?? body), 200)}` }]); return; }
         const results = body.results ?? [];
         const label = (r: Record<string, unknown>) => String(r.name ?? r.displayName ?? r.identifier ?? r.id ?? 'an agent');
         const parts: PartV1[] = [
@@ -787,11 +788,90 @@ app.get('/trust', async (c) => {
 // check_custody tool (exact-match over opaque, on-chain-reproducible membership tokens). Browser → A2A →
 // MCP → GraphDB. The credential is the viewer's own on-chain identifier (EOA / passkey digest); nothing is
 // stored, and the answer reveals nothing the chain doesn't.
+// The reader's status is passed through (fix-up 2): its 400 ("more than 500 agents", "not a credential") is a
+// refusal of THIS request, and a caller must be able to tell it from "custodies none" and from "reader down" (502).
 app.post('/custody', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { subjectAgents?: unknown; credential?: unknown };
-  const r = await mcpPost(c.env, '/custody', { subjectAgents: body.subjectAgents, credential: body.credential }).catch((e) => ({ ok: false, error: String(e) }));
-  return c.json(r);
+  const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subjectAgents: body.subjectAgents, credential: body.credential }) };
+  try {
+    const res = c.env.MCP ? await c.env.MCP.fetch('https://mcp/custody', init) : await fetch(`${mcpUrl(c.env)}/custody`, init);
+    const r = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!r) return c.json({ ok: false, error: 'the discovery reader answered something that is not JSON' }, 502);
+    return c.json(r, (res.status === 200 || res.status === 400 ? res.status : 502) as 200 | 400 | 502);
+  } catch { return c.json({ ok: false, error: 'the discovery reader is unavailable' }, 502); }
 });
+
+// ─── The public knowledge-base reads (fix-up 2) ─────────────────────────────────────────────────────────────────────
+// The reader (demo-discovery-mcp) has no public hostname (audit P9-3); its two public reads are passed through here so
+// browsers and gates that read the KB keep a route. The data is public by construction (ADR-0040). What runs here:
+// a READ-ONLY pass-through of exactly two routes, over the service binding only (never a URL), with a body bound and a
+// deadline. The SPARQL guard is the READER's (`decideKbQuery`: read forms only, no SERVICE, no named graph, no custody
+// vocabulary, LIMIT lowered to its cap, its own 15 s query deadline) and runs on every request that arrives this way —
+// one guard, in the one place every caller reaches, rather than a second copy here that could drift from it. Only the
+// fields a read takes are forwarded; the reader's status and answer come back as they are.
+/** Largest request body a pass-through reads: 256 KiB. The reader sets no bound of its own on a query's text, and a valid
+ *  aggregate query (a few hundred `VALUES` IRIs) passes 32 KiB, so the bound sits well above that (fix-up 7). A body
+ *  over it is refused 413 with the cap named — a deliberate bound, accepted as such (R8-3); it is stated in the README.
+ *  The deadline below bounds the time the upload may take. */
+const KB_BODY_MAX_BYTES = 256 * 1024;
+/** A little over the reader's own 15 s query deadline, so the reader's answer (or its refusal) arrives first. */
+const KB_DEADLINE_MS = 16_000;
+/** Read at most `max` bytes of `req`'s body, whether or not it declares a length: a body that crosses the cap stops
+ *  being consumed there, and one still arriving when `deadline` fires is abandoned (fix-up 3). */
+async function readBodyBounded(req: Request, max: number, deadline: AbortSignal): Promise<{ text: string } | { refused: 413 | 504 }> {
+  if (Number(req.headers.get('content-length') ?? '0') > max) return { refused: 413 };
+  if (!req.body) return { text: '' };
+  const reader = req.body.getReader();
+  const stopped = new Promise<'deadline'>((resolve) => {
+    if (deadline.aborted) resolve('deadline');
+    else deadline.addEventListener('abort', () => resolve('deadline'), { once: true });
+  });
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const next = await Promise.race([reader.read(), stopped]);
+    if (next === 'deadline') { reader.cancel().catch(() => undefined); return { refused: 504 }; }
+    if (next.done) break;
+    total += next.value.byteLength;
+    if (total > max) { reader.cancel().catch(() => undefined); return { refused: 413 }; }
+    parts.push(next.value);
+  }
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return { text: new TextDecoder().decode(all) };
+}
+async function kbPassThrough(c: { env: Env; req: { raw: Request }; json: (b: unknown, s?: number) => Response }, path: '/kb/query' | '/kb/retrieve', pick: (b: Record<string, unknown>) => Record<string, unknown> | null): Promise<Response> {
+  if (!c.env.MCP) return c.json({ ok: false, error: 'no discovery reader is bound to this registry' }, 503);
+  // ONE deadline for the whole request, started before the upload is read: a slow upload spends the same budget as a
+  // slow reader.
+  const deadline = new AbortController();
+  setTimeout(() => deadline.abort(new DOMException('the knowledge base did not answer in time', 'TimeoutError')), KB_DEADLINE_MS);
+  const body = await readBodyBounded(c.req.raw, KB_BODY_MAX_BYTES, deadline.signal);
+  if ('refused' in body) {
+    return body.refused === 413
+      ? c.json({ ok: false, error: `request body over the pass-through's cap of ${KB_BODY_MAX_BYTES} bytes (256 KiB); split the query`, maxBodyBytes: KB_BODY_MAX_BYTES }, 413)
+      : c.json({ ok: false, error: 'the request body did not arrive in time' }, 504);
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(body.text); } catch { return c.json({ ok: false, error: 'a JSON body is required' }, 400); }
+  const fwd = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? pick(parsed as Record<string, unknown>) : null;
+  if (!fwd) return c.json({ ok: false, error: 'query (a non-empty string) required' }, 400);
+  let res: Response;
+  try {
+    res = await c.env.MCP.fetch(`https://mcp${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fwd), signal: deadline.signal });
+  } catch (e) {
+    const timedOut = deadline.signal.aborted || (e as Error)?.name === 'TimeoutError' || (e as Error)?.name === 'AbortError';
+    return c.json({ ok: false, error: timedOut ? 'the knowledge base did not answer in time' : 'the knowledge base is unavailable' }, timedOut ? 504 : 502);
+  }
+  return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });
+}
+const kbQueryText = (b: Record<string, unknown>) => (typeof b.query === 'string' && b.query.trim() ? b.query : null);
+app.post('/kb/query', (c) => kbPassThrough(c, '/kb/query', (b) => { const query = kbQueryText(b); return query ? { query } : null; }));
+app.post('/kb/retrieve', (c) => kbPassThrough(c, '/kb/retrieve', (b) => {
+  const query = kbQueryText(b);
+  return query ? { query, ...(b.topK !== undefined ? { topK: b.topK } : {}), ...(b.topics !== undefined ? { topics: b.topics } : {}) } : null;
+}));
 
 // ─── ARD (Agentic Resource Discovery v0.91) — spec 347 §8.5, docs/architecture/ard-acp-crosswalk.md ────────
 // The registry's public discovery envelope. `score` = relevance ONLY (the fit term); trust evidence is a separate
@@ -1001,4 +1081,5 @@ app.get(ACP_REGISTRY_PATH, async (c) => {
 
 app.get('/', (c) => c.json({ service: 'demo-discovery-a2a', card: '/.well-known/agent-card.json', ard: { manifest: ARD_WELL_KNOWN_PATH, search: 'POST /search', explore: 'POST /explore', agents: 'GET /agents' }, acpRegistry: ACP_REGISTRY_PATH, discover: 'POST /discover {query?, intent?:{need,skills?,geo?,languages?,regions?,focusAreas?}, mandates?:{requireRegistered?,requireShaclConforms?,requireKind?,requireSkill?,requireSkillId?,requireLanguage?,requireRegion?,requireAttestation?,requireRelationship?,geo?}}', trust: 'GET /trust?key=', agent: 'GET /agent?key=', custody: 'POST /custody {subjectAgents,credential}' }));
 
-export default app;
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction(app);

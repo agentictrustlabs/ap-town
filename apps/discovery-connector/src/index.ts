@@ -8,6 +8,7 @@ import { TOOLS, findServices, getService, listTopics } from './catalog.js';
 import { RegistryError } from './ard-client.js';
 import { discoverAgents, inspectAgent, invokeAgent, continueTask, getTaskTool, type GatewayEnv } from './gateway/tools.js';
 import { CONNECTOR } from './whitelabel.js';
+import { withRedaction } from '@ap-town/redact';
 
 export interface Env extends GatewayEnv { LIMITER?: { limit(opts: { key: string }): Promise<{ success: boolean }> } }
 
@@ -55,7 +56,9 @@ app.get('/mcp', (c) => c.json({ error: 'this server is stateless: POST JSON-RPC 
 app.post('/mcp', async (c) => {
   const ip = c.req.header('cf-connecting-ip') ?? 'anon';
   if (c.env.LIMITER) {
-    const r = await c.env.LIMITER.limit({ key: ip }).catch(() => ({ success: true }));
+    // Fail CLOSED (audit P9-9): a limiter that cannot be asked is not a licence to spend the estate's model budget.
+    const r = await c.env.LIMITER.limit({ key: ip }).catch(() => null);
+    if (!r) return c.json({ jsonrpc: '2.0', id: null, error: { code: RPC_ERROR.INTERNAL_ERROR, message: 'temporarily unavailable — try again shortly' } }, 503);
     if (!r.success) return c.json({ jsonrpc: '2.0', id: null, error: { code: RPC_ERROR.INTERNAL_ERROR, message: 'rate limited — try again in a minute' } }, 429);
   }
   const raw = await c.req.text();
@@ -78,4 +81,5 @@ app.post('/mcp', async (c) => {
   return res === null ? c.body(null, 202) : c.json(res as unknown as Record<string, unknown>);
 });
 
-export default app;
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction(app);

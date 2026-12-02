@@ -4,6 +4,7 @@
 import type { RetrieveEnv } from './retrieve.js';
 import { decodeDistribution, type AgentDistributionV1 } from './distribution.js';
 import { decideKbQuery } from './sparql-guard.js';
+import { clip } from '@ap-town/redact';
 export interface Env extends RetrieveEnv {
   GRAPHDB_QUERY_URL: string;
   GRAPHDB_USER?: string;
@@ -85,8 +86,9 @@ export async function sparqlSelect(env: Env, query: string, opts: { dataset?: re
     method: 'POST',
     headers: { 'content-type': 'application/sparql-query', accept: 'application/sparql-results+json', ...authHeader(env) },
     body: PREFIXES + query,
+    signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`GraphDB ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`GraphDB ${res.status}: ${clip(await res.text().catch(() => ''), 200)}`);
   const json = (await res.json()) as { results?: { bindings?: Binding[] } };
   return json.results?.bindings ?? [];
 }
@@ -110,7 +112,7 @@ async function askGraphDb(env: Env, query: string, accept: string): Promise<Resp
     body: PREFIXES + query,
     signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`GraphDB ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`GraphDB ${res.status}: ${clip(await res.text().catch(() => ''), 200)}`);
   return res;
 }
 
@@ -119,7 +121,7 @@ async function askGraphDb(env: Env, query: string, accept: string): Promise<Resp
 export async function runKbQuery(env: Env, query: string): Promise<KbResult> {
   const decision = decideKbQuery(query, ['SELECT', 'ASK', 'CONSTRUCT', 'DESCRIBE']);
   if (!decision.ok) throw new Error(decision.refusal);
-  const capped = decision.form === 'SELECT' && !decision.hasLimit ? `${query.trim()}\nLIMIT ${RESULT_CAP}` : query.trim();
+  const capped = decision.bounded; // LIMIT enforced on the parsed query for every non-ASK form, whatever the caller wrote
   const res = await askGraphDb(env, capped, 'application/sparql-results+json');
   const json = (await res.json()) as { head?: { vars?: string[] }; results?: { bindings?: Binding[] }; boolean?: boolean };
   if (typeof json.boolean === 'boolean') return { vars: ['result'], rows: [{ result: String(json.boolean) }] };
@@ -200,10 +202,9 @@ function frameNode(node: unknown): unknown {
 export async function runKbConstruct(env: Env, query: string): Promise<KbGraphResult> {
   const decision = decideKbQuery(query, ['CONSTRUCT']);
   if (!decision.ok) throw new Error(decision.refusal);
-  const q = query.trim();
   // A CONSTRUCT's LIMIT bounds the SOLUTIONS its template is applied to, which is the thing that can run
-  // away here. Unbounded, one careless triple pattern returns the graph.
-  const capped = decision.hasLimit ? q : `${q}\nLIMIT ${RESULT_CAP}`;
+  // away here: the guard sets it to at most the cap whatever the caller wrote.
+  const capped = decision.bounded;
   const res = await askGraphDb(env, capped, 'application/ld+json');
   const expanded = await res.json();
   // Framed to the published context — the same shape every time (spec 357 W4). The graph is under
@@ -233,7 +234,26 @@ async function custodyToken(credential: string, smartAgent: string): Promise<str
 
 /** Which of `smartAgents` does `credential` (an EOA, passkey-PIA, or passkey credentialIdDigest) custody?
  *  One SELECT over the membership graph; returns { saLower → boolean }. */
+/** A request larger than a read answers in one call (audit P9-8). It is refused whole — never answered for a prefix —
+ *  so a caller can never mistake a partial answer for a complete one. */
+export class InputBoundError extends Error {}
+/** Most Smart Agents one custody check or one lookup may name. */
+export const AGENTS_PER_READ_MAX = 500;
+function boundAgents(list: string[], what: string): void {
+  if (list.length > AGENTS_PER_READ_MAX) throw new InputBoundError(`${what} names ${list.length} agents; at most ${AGENTS_PER_READ_MAX} per call — split the request`);
+}
+
+/** The only credentials a membership token is ever made from: an EOA / passkey-PIA address or a passkey
+ *  credentialIdDigest (bytes32). Anything else can match no token, so it is refused before it is hashed — a public
+ *  route must not hash an input of any length once per named agent (fix-up 2). */
+const CUSTODY_CREDENTIAL = /^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+/** A subject is a Smart Agent address; a longer string is refused rather than hashed. */
+const SUBJECT_MAX_CHARS = 42;
+
 export async function checkCustody(env: Env, smartAgents: string[], credential: string): Promise<Record<string, boolean>> {
+  boundAgents(smartAgents, 'a custody check');
+  if (!CUSTODY_CREDENTIAL.test(credential)) throw new InputBoundError('credential must be a 0x address or a 0x bytes32 credentialIdDigest');
+  if (smartAgents.some((sa) => sa.length > SUBJECT_MAX_CHARS)) throw new InputBoundError(`a subject agent is longer than ${SUBJECT_MAX_CHARS} characters — subjects are Smart Agent addresses`);
   const out: Record<string, boolean> = {};
   const tokenBySa = new Map<string, string>(); // token → saLower
   for (const sa of smartAgents) { out[sa.toLowerCase()] = false; tokenBySa.set(await custodyToken(credential, sa), sa.toLowerCase()); }
@@ -250,7 +270,10 @@ export async function checkCustody(env: Env, smartAgents: string[], credential: 
   return out;
 }
 
-const esc = (s: string) => s.replace(/["\\]/g, '\\$&');
+/** The body of a double-quoted SPARQL string literal: backslash, quote, and every control character (a raw
+ *  line break would otherwise end the short literal) are escaped. Every user/model text goes through this. */
+// eslint-disable-next-line no-control-regex
+export const esc = (s: string) => s.replace(/[\u0000-\u001f\u007f"\\]/g, (c) => c === '"' || c === '\\' ? `\\${c}` : c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 // NEW-DISC-3: an IRI interpolated into `<...>` in a SPARQL query must be validated, not just trusted for
 // starting with 'http'. The SPARQL IRIREF production forbids <>"{}|^`\ and 0x00-0x20 (controls + space)
@@ -258,6 +281,11 @@ const esc = (s: string) => s.replace(/["\\]/g, '\\$&');
 // Require a scheme + reject every IRIREF-illegal char (fail-closed: caller sees null, not an injected query).
 // eslint-disable-next-line no-control-regex
 const isSafeIri = (iri: string): boolean => /^[a-z][a-z0-9+.-]*:\/\//i.test(iri) && !/[<>"{}|^`\\\u0000-\u0020]/.test(iri);
+/** A value READ BACK from the graph and placed in `<…>` of a second query is checked the same way (audit P9-1): the
+ *  graph may hold what an older or another writer put there. Any absolute IRI (`urn:` included — agent subjects are
+ *  `urn:ap:agent:…`), no IRIREF-illegal character, no DEL. */
+// eslint-disable-next-line no-control-regex
+export const isIriRef = (iri: string): boolean => /^[a-z][a-z0-9+.-]*:/i.test(iri) && !/[<>"{}|^`\\\u0000-\u0020\u007f]/.test(iri);
 
 export interface AgentResult {
   agent: string;
@@ -366,6 +394,7 @@ export async function searchAgentsPage(env: Env, q: string, limit = 25): Promise
  *  failed read (this throws on transport failure rather than returning a short list). */
 const LOOKUP_CHUNK = 100;
 export async function lookupAgents(env: Env, smartAgents: string[]): Promise<AgentResult[]> {
+  boundAgents(smartAgents, 'a lookup');
   const wanted = [...new Set(smartAgents.map((s) => s.trim().toLowerCase()).filter((s) => /^0x[0-9a-f]{40}$/.test(s)))];
   if (!wanted.length) return [];
   const out: AgentResult[] = [];
@@ -809,6 +838,7 @@ export async function getAgent(env: Env, key: string): Promise<{ agent: string; 
   const idRows = await sparqlSelect(env, `SELECT ?a WHERE { ?a a ap:Agent . ${sel} } LIMIT 1`);
   if (!idRows.length) return null;
   const agent = idRows[0]!.a!.value;
+  if (!isIriRef(agent)) throw new Error('the graph holds an agent subject that is not an IRI — not read');
   const rows = await sparqlSelect(env, `SELECT ?p ?o WHERE { <${agent}> ?p ?o }`);
   return { agent, triples: rows.map((r) => ({ p: r.p!.value, o: r.o!.value })) };
 }

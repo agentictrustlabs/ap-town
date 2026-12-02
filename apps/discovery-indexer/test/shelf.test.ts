@@ -141,3 +141,129 @@ describe('laneBindingFor', () => {
     expect(() => laneBindingFor({ LANE_ROUTES: 'edge.faithnet.io=EDGE' }, 'edge.faithnet.io')).toThrow(/not bound/);
   });
 });
+
+describe('every shelf read is bounded (audit P9-11, fix-up)', () => {
+  it('a lane page over the byte cap is not read, and nothing indexed is withdrawn', async () => {
+    const { deps, log } = harness({ file: await releasedFile(), prev: ['keep'] });
+    deps.fetchPublic = async () => new Response(JSON.stringify({ result: { parts: [{ data: { read: true, text: 'x'.repeat(2 * 1024 * 1024) } }] } }));
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'skipped' });
+    expect(log.deleted).toEqual([]);
+    expect(log.updates).toEqual([]);
+  });
+  it('a card that redirects is refused, not followed', async () => {
+    const seen: string[] = [];
+    const { deps } = harness({ file: await releasedFile(), records: { cardUri: `${ORIGIN}/.well-known/agent-card.json`, a2aEndpoint: null }, card: { supportedInterfaces: [{ url: LANE, protocolBinding: 'JSONRPC' }] } });
+    const inner = deps.fetchPublic;
+    deps.fetchPublic = async (url, init) => {
+      seen.push(url);
+      if (url.endsWith('agent-card.json') && init?.redirect === 'manual') return new Response(null, { status: 302, headers: { location: 'https://10.0.0.1/card' } });
+      return inner(url, init);
+    };
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'skipped' });
+    expect(seen).not.toContain(LANE);
+  });
+  it('a lane named over plain http is never fetched', async () => {
+    const seen: string[] = [];
+    const { deps } = harness({ file: await releasedFile(), endpoint: 'http://169.254.169.254/a2a' });
+    const inner = deps.fetchPublic;
+    deps.fetchPublic = (url, init) => { seen.push(url); return inner(url, init); };
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'skipped' });
+    expect(seen).toEqual([]);
+  });
+});
+
+// Fix-up 3 — a verification that could not be MADE is not a verification that failed. The chain gateway's URL carries
+// its token, and viem puts the URL into its errors: the reason a caller and the queue log see must not carry it.
+import { sign } from 'viem/accounts';
+import { HttpRequestError, ContractFunctionExecutionError, ContractFunctionRevertedError } from 'viem';
+import { wrapSessionSignature } from '@agenticprimitives/a2a';
+import { encodeTimestampTerms } from '@agenticprimitives/delegation';
+
+describe('a verification RPC outage is unknown, never invalid, and never discloses the gateway token (fix-up 3)', () => {
+  const TOKEN = 'gw-shelf-token-987654';
+  const RPC = `https://rpc.example.test/v1?k=${TOKEN}`;
+  const outage = () => new HttpRequestError({ url: RPC, status: 503, body: { method: 'eth_call' } });
+  const revert = (fn: string) => new ContractFunctionExecutionError(new ContractFunctionRevertedError({ abi: [], functionName: fn, message: 'reverted' }), { abi: [], functionName: fn, contractAddress: '0x' + '09'.repeat(20) as Hex });
+  const TS = ('0x' + '0e'.repeat(20)) as Hex;
+  const session = privateKeyToAccount('0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba');
+
+  /** A release signed under a session leaf of `owner` (the DEL-001 wrapped form). */
+  async function leafSignedFile(): Promise<ShelfFile> {
+    const file = await releasedFile();
+    const now = Math.floor(Date.now() / 1000);
+    const wire = { delegator: owner.address, delegate: session.address, authority: '0x' + '00'.repeat(32), caveats: [{ enforcer: TS, terms: encodeTimestampTerms(now - 60, now + 3600) }], salt: '1', signature: '0x' + '11'.repeat(65) };
+    const sig = await sign({ hash: file.release!.releaseId as Hex, privateKey: '0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba', to: 'hex' });
+    file.release!.signature = wrapSessionSignature(wire as never, sig);
+    return file;
+  }
+  const contracts = { delegationManager: ('0x' + '0d'.repeat(20)) as Hex, universalSignatureValidator: ('0x' + '0f'.repeat(20)) as Hex, timestampEnforcer: TS };
+
+  it('session-leaf release: the chain read fails → skipped (retried), nothing withdrawn, no token or URL in the reason', async () => {
+    const { deps, log } = harness({ file: await leafSignedFile(), prev: ['keep'] });
+    deps.contracts = contracts;
+    deps.client = { readContract: async () => { throw outage(); }, verifyMessage: async () => false } as never;
+    const r = await projectShelfEntry(deps, hint);
+    expect(JSON.stringify(r)).not.toContain(TOKEN);
+    expect(JSON.stringify(r)).not.toContain('rpc.example.test');
+    expect(r.status).toBe('skipped');
+    expect((r as { reason: string }).reason).toMatch(/could not be reached/); // the queue's retry rule
+    expect(log.deleted).toEqual([]);
+    expect(log.updates).toEqual([]);
+  });
+
+  it('session-leaf release: a leaf the validator refuses (a revert) is still withdrawn', async () => {
+    const { deps, log } = harness({ file: await leafSignedFile(), prev: ['old'] });
+    deps.contracts = contracts;
+    deps.client = { readContract: async (a: { functionName: string }) => { if (a.functionName === 'isRevoked') return false; throw revert(a.functionName); }, verifyMessage: async () => false } as never;
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'withdrawn' });
+    expect(log.deleted).toEqual(['old']);
+  });
+
+  it('session-leaf release: a live, unrevoked leaf the validator accepts is projected', async () => {
+    const { deps } = harness({ file: await leafSignedFile() });
+    deps.contracts = contracts;
+    deps.client = { readContract: async (a: { functionName: string }) => a.functionName === 'isValidSig', verifyMessage: async () => false } as never;
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'projected' });
+  });
+
+  it('ERC-1271 release: verifyMessage folds an outage into "false" — the owner cannot be asked, so it is skipped, not withdrawn', async () => {
+    const file = await releasedFile();
+    const { deps, log } = harness({ file, prev: ['keep'] });
+    deps.client = { verifyMessage: async () => false, readContract: async () => { throw outage(); } } as never;
+    const r = await projectShelfEntry(deps, hint);
+    expect(r.status).toBe('skipped');
+    expect(JSON.stringify(r)).not.toContain(TOKEN);
+    expect(log.deleted).toEqual([]);
+    expect(log.updates).toEqual([]);
+  });
+
+  it('ERC-1271 release: an owner that refuses the signature (a revert) is withdrawn', async () => {
+    const { deps, log } = harness({ file: await releasedFile(), prev: ['old'] });
+    deps.client = { verifyMessage: async () => false, readContract: async () => { throw revert('isValidSignature'); } } as never;
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'withdrawn' });
+    expect(log.deleted).toEqual(['old']);
+  });
+});
+
+describe('a failed card read names the card as the public record gives it (fix-up 7, regression R7-6)', () => {
+  it('the reason /shelf returns keeps the record\'s path and routing query', async () => {
+    const cardUri = 'https://card.example/agents/card.json?agent=carol';
+    const { deps } = harness({ file: await releasedFile(), records: { cardUri, a2aEndpoint: null } });
+    const r = await projectShelfEntry(deps, hint);
+    expect(r.status).toBe('skipped');
+    expect((r as { reason: string }).reason).toContain(cardUri);
+  });
+});
+
+describe('a card URL from a public record keeps host and path, never a configured secret (fix-up 5)', () => {
+  it('a path that embeds the Worker\'s own gateway token: the reason, as it leaves the Worker, drops the token and keeps the rest', async () => {
+    const { redactorFor } = await import('@ap-town/redact');
+    const env = { RPC_URL: 'https://rpc.town.example/?k=GATEWAYtoken0042xyz', GRAPHDB_PASSWORD: 'graphPASSWORD77' };
+    const cardUri = 'https://card.example/agents/GATEWAYtoken0042xyz/carol.json';
+    const { deps } = harness({ file: await releasedFile(), records: { cardUri, a2aEndpoint: null } });
+    const r = await projectShelfEntry(deps, hint);
+    const shown = redactorFor(env)(JSON.stringify(r));
+    expect(shown).toContain('https://card.example/agents/[redacted]/carol.json');
+    expect(shown).not.toContain('GATEWAYtoken0042');
+  });
+});

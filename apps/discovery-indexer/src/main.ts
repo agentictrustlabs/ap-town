@@ -4,10 +4,15 @@
 //   RPC_URL=… TLDS=me,org,svc npx tsx src/main.ts
 
 import { readFileSync, existsSync } from 'node:fs';
+import { lookup } from 'node:dns/promises';
 import { DiscoveryIndexer, type IndexerConfig } from './indexer.js';
 import { storeFromEnv } from './store.js';
 import { PROJECTORS } from './projectors.js';
+import { publicError } from './errors.js';
 import type { Address } from 'viem';
+import { redactScript } from '@ap-town/redact';
+// Everything this process prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 // Minimal .env loader (no dependency): fill .env (gitignored), run `pnpm index`. Never overwrites an
 // already-set env var, so CI/shell env wins.
@@ -53,6 +58,8 @@ const cfg: IndexerConfig = {
   attestLookback: Number(process.env.ATTEST_LOOKBACK ?? 300000),
   attestChunk: Number(process.env.ATTEST_CHUNK ?? 1999), // logs RPC range cap (public Base = 2000)
   custodyWindow: Number(process.env.CUSTODY_WINDOW ?? 9),
+  // This process can reach private ranges, so a crawled host is resolved first and every address must be public.
+  outbound: { resolveHost: async (host) => (await lookup(host, { all: true })).map((a) => a.address), requireResolution: true },
 };
 
 const store = storeFromEnv();
@@ -60,10 +67,30 @@ console.log(`[agent-indexer] chain ${cfg.chainId} · TLDs [${cfg.tlds.join(', ')
 console.log(`[agent-indexer] projectors: ${PROJECTORS.map((p) => p.kind).join(', ')}`);
 
 const t0 = Date.now();
-const { count, registered, custodyTokens, nodes } = await new DiscoveryIndexer(cfg, store).run();
+// A failure is printed through `publicError`: viem's errors carry the request URL, and the RPC URLs carry a token.
+const { count, registered, custodyTokens, nodes, rejected, unwritten, custodyNotReplaced, snapshotNotWritten, refusedChildren } = await new DiscoveryIndexer(cfg, store).run().catch((e: unknown) => {
+  console.error('[agent-indexer] failed:', publicError(e, [cfg.rpcUrl, cfg.logsRpcUrl, process.env.GRAPHDB_URL]));
+  return process.exit(1);
+});
 const ms = Date.now() - t0;
 
 console.log(`\n[agent-indexer] projected ${count} named Smart Agents (${registered} with a registry entry, ${custodyTokens} custody tokens) in ${ms} ms`);
+if (rejected.length || unwritten.length) {
+  console.log(`[agent-indexer] NOT written: ${rejected.length} refused (${rejected.map((r) => r.smartAgent).join(', ')}), ${unwritten.length} failed — re-run for these (${unwritten.join(', ')})`);
+  process.exitCode = 1;
+}
+if (refusedChildren.length) {
+  console.log(`[agent-indexer] ${refusedChildren.length} offering(s) refused (past a bound; what is indexed for each is kept):`);
+  for (const r of refusedChildren) console.log(`  ${r.smartAgent}  ${r.reason}`);
+}
+if (snapshotNotWritten) {
+  console.log(`[agent-indexer] NOT written: ${snapshotNotWritten} — the previous snapshot stands; fix the cause and re-run`);
+  process.exitCode = 1;
+}
+if (custodyNotReplaced) {
+  console.log(`[agent-indexer] NOT complete: ${custodyNotReplaced} — re-run (or scripts/rebuild-custody.ts) to replace it`);
+  process.exitCode = 1;
+}
 const coverage: Record<string, number> = {};
 for (const n of nodes) for (const f of n.facets) if (f.present) coverage[f.kind] = (coverage[f.kind] ?? 0) + 1;
 console.log('[agent-indexer] facet coverage:', coverage);

@@ -31,6 +31,15 @@ pnpm --filter @agenticprimitives-demo/discovery-a2a deploy   # → workers.dev (
 ```
 Live: https://demo-discovery-a2a.richardpedersen3.workers.dev
 
+## Knowledge-base pass-through (`POST /kb/query`, `POST /kb/retrieve`)
+
+The reader (demo-discovery-mcp) has no public hostname; this Worker passes its two public reads through over the `MCP`
+service binding, read-only. The reader runs its own SPARQL guard, result cap and 15 s deadline on every request. Here:
+only `{query}` / `{query, topK, topics}` are forwarded, the request body is capped at **256 KiB (262,144 bytes)** — a
+larger body is answered `413` with the cap named in the error, and the reader is not called — and the pass-through
+gives up after 16 s (`504`). The cap is a deliberate bound: a query over it (for example, several thousand `VALUES`
+IRIs) must be split into smaller queries.
+
 ## ARD + ACP surfaces (spec 347 §8.5)
 
 This Worker is the `discovery.registry` Service Agent's public discovery envelope, conformant to

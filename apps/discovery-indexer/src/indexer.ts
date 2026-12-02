@@ -16,8 +16,10 @@ import { createPublicClient, http, keccak256, toBytes, encodePacked, type Addres
 import { NAME_REGISTRY_ABI, RESOLVER_ABI, REGISTRY_ABI, ATTESTATION_ABI, CUSTODY_EVENTS_ABI, NAMING_EVENTS_ABI, REGISTRY_EVENTS_ABI, NAME_ATTR_RESOLVER_ABI, NAME_ATTRIBUTE_EVENTS_ABI, PROFILE_EVENTS_ABI, PROFILE_RESOLVER_ABI } from './abi.js';
 import type { AboxStore, AgentNode } from './store.js';
 import { AGENT_KIND_PRED, AGENT_TYPE_PRED, agentKindClass, agentTypeClass } from './ontology.js';
+import type { PushHostResolver } from '@agenticprimitives/a2a/standard';
 import { PROJECTORS, type ProjectCtx, type AttestationHit } from './projectors.js';
 import { custodyToken } from './custody.js';
+import { answered, publicError } from './errors.js';
 
 export interface IndexerConfig {
   /** RPC for state reads (readContract enumeration, eth_getCode) — a reliable endpoint (e.g. Alchemy). */
@@ -49,6 +51,10 @@ export interface IndexerConfig {
    *  set at deploy, so a small window also catches near-deploy recovery/multi-credential changes. Chunked
    *  with `attestChunk`. Widen `custodyWindow` if an agent rotated credentials long after deploy. */
   custodyWindow: number;
+  /** How a record-derived URL's host is judged before the crawl fetches it (audit P9-11). On a Worker the outbound
+   *  fetch cannot reach private ranges and the literal-host policy is the check; a host on a network that can (the
+   *  Node CLI) supplies `resolveHost` with `requireResolution`, so a name resolving to a private address is refused. */
+  outbound?: { resolveHost?: PushHostResolver; requireResolution?: boolean };
 }
 
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
@@ -91,7 +97,10 @@ export class DiscoveryIndexer {
    *  issued-at). The Attested EVENT lacks schemaId, so the full row is read per uid (getAttestation),
    *  which also yields validity (`revocationEpochBucket == 0`) and the endorsed capability's `schemaId`
    *  — the claimed-capability tier's shared identity. */
-  private async prefetchAttestations(latest: bigint): Promise<Map<string, AttestationHit[]>> {
+  /** `complete` is false when a log chunk or an attestation row could not be read: the attestation facet is then unobserved
+   *  and the store keeps what it holds (rule 1, audit R9) — a row that could not be read is never "revoked". */
+  private async prefetchAttestations(latest: bigint): Promise<{ map: Map<string, AttestationHit[]>; complete: boolean }> {
+    let complete = true;
     const map = new Map<string, AttestationHit[]>();
     const from = latest > BigInt(this.cfg.attestLookback) ? latest - BigInt(this.cfg.attestLookback) : 0n;
     const step = BigInt(this.cfg.attestChunk);
@@ -100,17 +109,18 @@ export class DiscoveryIndexer {
     for (let start = from; start <= latest; start += step + 1n) {
       const end = start + step > latest ? latest : start + step;
       try {
-        const logs = await this.logsClient.getLogs({ address: this.cfg.attestationRegistry, event: ATTESTED_EVENT, fromBlock: start, toBlock: end });
+        const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.attestationRegistry, event: ATTESTED_EVENT, fromBlock: start, toBlock: end }));
         for (const l of logs) {
           const a = l.args as { subject?: Address; issuer?: Address; credentialType?: Hex; uid?: Hex };
           if (a.subject && a.uid) { raw.push({ subject: a.subject, issuer: a.issuer!, credentialType: a.credentialType!, uid: a.uid }); uids.add(a.uid); }
         }
-      } catch { /* RPC range/limit — skip the chunk, keep going (best-effort recent window) */ }
+      } catch { complete = false; break; } // the facet is unobserved now; the rest of the window cannot change that
     }
     // One getAttestation per uid → validity + schemaId (endorsed capability) + issued-at (epochBucket).
     const row = new Map<string, { valid: boolean; schemaId: Hex; issuedAt: number }>();
-    await pool([...uids], this.cfg.concurrency, async (uid) => {
-      const a = (await this.client.readContract({ address: this.cfg.attestationRegistry, abi: ATTESTATION_ABI, functionName: 'getAttestation', args: [uid as Hex] }).catch(() => null)) as { schemaId: Hex; epochBucket: bigint; revocationEpochBucket: bigint } | null;
+    if (complete) await pool([...uids], this.cfg.concurrency, async (uid) => {
+      // Read at the run's block, like every other read of the projection.
+      const a = (await this.client.readContract({ address: this.cfg.attestationRegistry, abi: ATTESTATION_ABI, functionName: 'getAttestation', args: [uid as Hex], blockNumber: latest }).catch(() => { complete = false; return null; })) as { schemaId: Hex; epochBucket: bigint; revocationEpochBucket: bigint } | null;
       if (a) row.set(uid, { valid: a.revocationEpochBucket === 0n, schemaId: a.schemaId, issuedAt: Number(a.epochBucket) });
     });
     for (const r of raw) {
@@ -121,7 +131,7 @@ export class DiscoveryIndexer {
         valid: rd?.valid ?? false, schemaId: rd?.schemaId, issuedAt: rd?.issuedAt,
       });
     }
-    return map;
+    return { map, complete };
   }
 
   /** Binary-search an agent's deploy block via eth_getCode (no log scan, no range limit). null if undeployed. */
@@ -143,7 +153,12 @@ export class DiscoveryIndexer {
    *  custodians, the passkey-PIA, AND the passkey credentialIdDigest — so a wallet viewer (EOA), a passkey
    *  viewer (digest), or a PIA all resolve. */
   private async scanCustody(latest: bigint, agents: Address[]): Promise<string[]> {
-    const tokens = new Set<string>();
+    return [...new Set([...(await this.scanCustodyBySa(latest, agents)).values()].flat())];
+  }
+
+  /** `scanCustody`, keyed by agent (lowercased SA → its tokens), so each agent's tokens can be written with it. */
+  private async scanCustodyBySa(latest: bigint, agents: Address[]): Promise<Map<string, string[]>> {
+    const tokens = new Map<string, string[]>();
     // `initialize` emits the initial custody set AT the deploy block, so we bisect that block (eth_getCode
     // is NOT range-limited) and scan a tiny [deploy, deploy + custodyWindow] window for the events. getLogs
     // is chunked so the block SPAN ≤ LOG_CHUNK to respect the logs RPC's eth_getLogs range cap (public Base
@@ -175,12 +190,12 @@ export class DiscoveryIndexer {
           } catch { dropped++; /* exhausted retries — surfaced below, never silent (ADR-0040) */ }
         }
       }
-      for (const cred of creds) tokens.add(custodyToken(cred, sa));
+      tokens.set(sa.toLowerCase(), [...creds].map((cred) => custodyToken(cred, sa)));
     });
     if (dropped) console.warn(`[agent-indexer] WARNING: ${dropped} custody log chunk(s) failed after retries — custody coverage may be incomplete; re-run.`);
     if (unlocated) console.warn(`[agent-indexer] WARNING: deploy block not located for ${unlocated}/${agents.length} agent(s) (historical eth_getCode failed) — custody coverage incomplete.`);
     this.lastCustodyScanComplete = dropped === 0 && unlocated === 0;
-    return [...tokens];
+    return tokens;
   }
 
   /** Whether the last `scanCustody` located every agent and read every log chunk. A full run only REPLACES the
@@ -189,18 +204,30 @@ export class DiscoveryIndexer {
   private lastCustodyScanComplete = true;
 
   private async childNodes(parentNode: Hex): Promise<Hex[]> {
-    const lhs = (await this.client.readContract({ address: this.cfg.nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'childLabelhashes', args: [parentNode] }).catch(() => [] as readonly Hex[])) as readonly Hex[];
+    // A failed listing throws (the caller records the node as unread): "could not list" is not "has no names".
+    const lhs = (await this.client.readContract({ address: this.cfg.nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'childLabelhashes', args: [parentNode] })) as readonly Hex[];
     return pool([...lhs], this.cfg.concurrency, (lh) => this.client.readContract({ address: this.cfg.nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'childNode', args: [parentNode, lh] }) as Promise<Hex>);
   }
 
+  /** The reads client with every `readContract` made AT `block` (unless the call names its own): a projection then
+   *  describes exactly one chain state, the one its `provenance.block` names — which is what lets the store refuse a
+   *  write older than the one it holds (audit P9-4, fix-up 2). */
+  private at(block: bigint): PublicClient {
+    const c = this.client;
+    return { ...c, readContract: ((args: Parameters<PublicClient['readContract']>[0]) => c.readContract({ ...args, blockNumber: args.blockNumber ?? block } as never)) as PublicClient['readContract'] } as PublicClient;
+  }
+
   private async projectAgent(sa: Address, name: string | null, node: Hex, block: number, attestations: Map<string, AttestationHit[]>, attestationsScanned: boolean): Promise<AgentNode> {
-    const ctx: ProjectCtx = { client: this.client, chainId: this.cfg.chainId, sa, name, node, nameRegistry: this.cfg.nameRegistry, resolver: this.cfg.resolver, nameResolver: this.cfg.nameResolver, registry: this.cfg.registry, profileResolver: this.cfg.profileResolver, relationship: this.cfg.relationship, discoveryRegistryId: this.cfg.discoveryRegistryId, attestations, attestationsScanned };
-    const facets = await Promise.all(PROJECTORS.map((p) => p.project(ctx).catch((e) => ({ kind: p.kind, present: false, shapeIri: null, conforms: false, data: {}, pending: `error: ${String((e as Error)?.message ?? e)}` }))));
+    const client = this.at(BigInt(block));
+    const ctx: ProjectCtx = { client, chainId: this.cfg.chainId, sa, name, node, nameRegistry: this.cfg.nameRegistry, resolver: this.cfg.resolver, nameResolver: this.cfg.nameResolver, registry: this.cfg.registry, profileResolver: this.cfg.profileResolver, relationship: this.cfg.relationship, discoveryRegistryId: this.cfg.discoveryRegistryId, attestations, attestationsScanned, ...(this.cfg.outbound ? { outbound: this.cfg.outbound } : {}) };
+    // A projector that throws could not read what it needed: the WHOLE agent is then unread and nothing of it is written
+    // (rule 1, audit R9-3). A facet that is merely unobserved (a failed crawl) says so itself and keeps what is stored.
+    const facets = await Promise.all(PROJECTORS.map((p) => p.project(ctx)));
     // Agent-kind subclass from on-chain agentKind (node-keyed on the AgentNameResolver). Null = not declared
     // on-chain → typed only ap:Agent (never inferred from the name; ADR-0040).
-    const agentKind = (await this.client.readContract({ address: this.cfg.nameResolver, abi: NAME_ATTR_RESOLVER_ABI, functionName: 'getBytes32', args: [node, AGENT_KIND_PRED] }).catch(() => null)) as Hex | null;
+    const agentKind = (await answered(client.readContract({ address: this.cfg.nameResolver, abi: NAME_ATTR_RESOLVER_ABI, functionName: 'getBytes32', args: [node, AGENT_KIND_PRED] }), null)) as Hex | null;
     // spec 346 §8.5 — the SA-keyed DERIVED class (ap:TeamAgent / ap:RegistryAgent / …) next to the root kind.
-    const agentType = (await this.client.readContract({ address: this.cfg.profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getBytes32Property', args: [sa, AGENT_TYPE_PRED] }).catch(() => null)) as Hex | null;
+    const agentType = (await answered(client.readContract({ address: this.cfg.profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getBytes32Property', args: [sa, AGENT_TYPE_PRED] }), null)) as Hex | null;
     // ONE case for the address literal. The subject IRI is lowercased (`agentIri`) but this literal was written in
     // whichever case the path had — checksummed from `resolveName` on the batch run, lowercase from event logs on
     // the watcher — so one agent carried two `ap:smartAgent` values and the registry's roster listed it twice
@@ -209,16 +236,42 @@ export class DiscoveryIndexer {
     return { chainId: this.cfg.chainId, smartAgent: sa.toLowerCase() as Address, name, node, kindClass: agentKindClass(agentKind), derivedClass: agentTypeClass(agentType), facets, provenance: { source: 'agent-naming:childLabelhashes', block, indexedAt: new Date().toISOString() } };
   }
 
-  private async collect(parentNode: Hex, depth: number, block: number, attestations: Map<string, AttestationHit[]>, acc: Map<string, AgentNode>): Promise<void> {
-    const nodes = await this.childNodes(parentNode);
+  private async collect(parentNode: Hex, depth: number, block: number, attestations: Map<string, AttestationHit[]>, attestationsScanned: boolean, acc: Map<string, AgentNode>, unread: Hex[]): Promise<void> {
+    let nodes: Hex[];
+    try { nodes = await this.childNodes(parentNode); }
+    catch (e) {
+      unread.push(parentNode);
+      console.warn('[agent-indexer] the names under a node could not be listed — the run is incomplete:', publicError(e, [this.cfg.rpcUrl, this.cfg.logsRpcUrl]));
+      return;
+    }
     await pool(nodes, this.cfg.concurrency, async (node) => {
-      const sa = (await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'resolveName', args: [node] }).catch(() => ZERO_ADDR)) as Address;
-      if (sa && sa !== ZERO_ADDR && !acc.has(sa.toLowerCase())) {
-        const name = ((await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [sa] }).catch(() => '')) as string) || null;
-        acc.set(sa.toLowerCase(), await this.projectAgent(sa, name, node, block, attestations, true));
+      const at = this.at(BigInt(block));
+      // `resolveName` answers the zero address for a node with no record and does not revert, so a FAILED read is not
+      // "absent": the node is recorded as unread and the run is incomplete — nothing of it is deleted or replaced.
+      try {
+        const sa = (await at.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'resolveName', args: [node] })) as Address;
+        if (sa && sa !== ZERO_ADDR && !acc.has(sa.toLowerCase())) {
+          const name = ((await at.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [sa] })) as string) || null;
+          acc.set(sa.toLowerCase(), await this.projectAgent(sa, name, node, block, attestations, attestationsScanned));
+        }
+      } catch (e) {
+        unread.push(node);
+        console.warn('[agent-indexer] a name node could not be read at block', block, '— the run is incomplete:', publicError(e, [this.cfg.rpcUrl, this.cfg.logsRpcUrl]));
       }
-      if (depth < this.cfg.maxDepth) await this.collect(node, depth + 1, block, attestations, acc);
+      if (depth < this.cfg.maxDepth) await this.collect(node, depth + 1, block, attestations, attestationsScanned, acc, unread);
     });
+  }
+
+  /** Every projection is read AT one block and stamped with it; the store's freshness guard compares those stamps, so
+   *  it is sound only if the stamp names the state that was read. ONE mechanism: the configured RPC must serve
+   *  `eth_call` at a block number. This asks it once before anything is read or written; an RPC that refuses fails the
+   *  run here, loudly, instead of each pinned read failing later and reading as "no such agent". */
+  private async requirePinnedReads(block: bigint): Promise<void> {
+    try {
+      await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [ZERO_ADDR], blockNumber: block });
+    } catch (e) {
+      throw new Error(`the RPC cannot serve contract reads at a block (eth_call at block ${block} failed) — the indexer needs an RPC that does; nothing was read or written: ${publicError(e, [this.cfg.rpcUrl, this.cfg.logsRpcUrl])}`);
+    }
   }
 
   /** Current chain head. */
@@ -232,6 +285,8 @@ export class DiscoveryIndexer {
    *  topic-only (the emitter is the SA). Caller hands the SAs to projectAgents (which skips unnamed). */
   async scanEvents(from: bigint, to: bigint): Promise<Address[]> {
     if (to < from) return [];
+    // A window whose logs could not be read (after retries) throws: the watcher then does not advance its cursor past
+    // events it never saw ("could not read" is not "no events", ADR-0013).
     const SPAN = 1999n; // logs RPC range cap (public Base = 2000)
     const sas = new Set<string>();
     const windows = async (fn: (s: bigint, e: bigint) => Promise<void>) => {
@@ -239,19 +294,21 @@ export class DiscoveryIndexer {
     };
     // 1) PrimaryNameSet → agent (the SA) directly.
     await windows(async (s, e) => {
-      const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.nameRegistry, event: NAMING_EVENTS_ABI[0], fromBlock: s, toBlock: e })).catch(() => []);
+      const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.nameRegistry, event: NAMING_EVENTS_ABI[0], fromBlock: s, toBlock: e }));
       for (const l of logs) { const a = (l.args as { agent?: Address }).agent; if (a) sas.add(a.toLowerCase()); }
     });
     // 2) Registry lifecycle. Registered carries subjectAgent; others resolve it via getEntry.
     const registry = this.cfg.registry;
     if (registry) for (const ev of REGISTRY_EVENTS_ABI) {
       await windows(async (s, e) => {
-        const logs = await retry(() => this.logsClient.getLogs({ address: registry, event: ev, fromBlock: s, toBlock: e })).catch(() => []);
+        const logs = await retry(() => this.logsClient.getLogs({ address: registry, event: ev, fromBlock: s, toBlock: e }));
         for (const l of logs) {
           const a = l.args as { subjectAgent?: Address; registryId?: Hex; entryId?: Hex };
           if (a.subjectAgent) { sas.add(a.subjectAgent.toLowerCase()); continue; }
           if (a.registryId && a.entryId) {
-            const entry = (await this.client.readContract({ address: registry, abi: REGISTRY_ABI, functionName: 'getEntry', args: [a.registryId, a.entryId] }).catch(() => null)) as { subjectAgent: Address } | null;
+            // An outage fails the tick (the cursor does not pass an event whose agent was never identified); a revert is the
+            // registry's "no such entry".
+            const entry = (await answered(this.client.readContract({ address: registry, abi: REGISTRY_ABI, functionName: 'getEntry', args: [a.registryId, a.entryId] }), null)) as { subjectAgent: Address } | null;
             if (entry?.subjectAgent && entry.subjectAgent !== ZERO_ADDR) sas.add(entry.subjectAgent.toLowerCase());
           }
         }
@@ -262,23 +319,23 @@ export class DiscoveryIndexer {
     const editedNodes = new Set<Hex>();
     for (const ev of NAME_ATTRIBUTE_EVENTS_ABI) {
       await windows(async (s, e) => {
-        const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.nameResolver, event: ev, fromBlock: s, toBlock: e })).catch(() => []);
+        const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.nameResolver, event: ev, fromBlock: s, toBlock: e }));
         for (const l of logs) { const n = (l.args as { subject?: Hex }).subject; if (n) editedNodes.add(n); }
       });
     }
     for (const node of editedNodes) {
-      const sa = (await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'resolveName', args: [node] }).catch(() => null)) as Address | null;
+      const sa = (await answered(this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'resolveName', args: [node] }), null)) as Address | null;
       if (sa && sa !== ZERO_ADDR) sas.add(sa.toLowerCase());
     }
     // 4) Profile-property edits (spec 314) — PropertySet carries the SA directly.
     await windows(async (s, e) => {
-      const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.profileResolver, event: PROFILE_EVENTS_ABI[0], fromBlock: s, toBlock: e })).catch(() => []);
+      const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.profileResolver, event: PROFILE_EVENTS_ABI[0], fromBlock: s, toBlock: e }));
       for (const l of logs) { const a = (l.args as { agent?: Address }).agent; if (a) sas.add(a.toLowerCase()); }
     });
     // 5) Custody (recovery / new deploy) — topic-only; the emitter address IS the SA.
     for (const ev of CUSTODY_EVENTS_ABI) {
       await windows(async (s, e) => {
-        const logs = await retry(() => this.logsClient.getLogs({ event: ev, fromBlock: s, toBlock: e })).catch(() => []);
+        const logs = await retry(() => this.logsClient.getLogs({ event: ev, fromBlock: s, toBlock: e }));
         for (const l of logs) { const sa = (l.address as Address)?.toLowerCase(); if (sa) sas.add(sa); }
       });
     }
@@ -306,44 +363,104 @@ export class DiscoveryIndexer {
    *  store incrementally, skipping the full TLD enumeration. Only agents that reverse-resolve to a name
    *  reach the public KB (ADR-0040 — junk/unnamed SAs are ignored). Custody tokens are INSERTED, not
    *  full-rebuilt, so one agent's projection never disturbs the rest. Idempotent (per-subject upsert). */
-  async projectAgents(sas: Address[]): Promise<{ projected: string[]; custodyTokens: number; nodes: AgentNode[] }> {
+  async projectAgents(sas: Address[]): Promise<{ projected: string[]; custodyTokens: number; nodes: AgentNode[]; failed: string[]; rejected: Array<{ smartAgent: string; error: string }>; refusedChildren: Array<{ smartAgent: string; reason: string }> }> {
     const latest = await this.client.getBlockNumber();
+    await this.requirePinnedReads(latest);
     const block = Number(latest);
     // G1 — the targeted path used to hand the attestation projector `new Map()` unconditionally, so
     // /project could never surface an attestation. Run the same bounded Attested-log sweep the batch run
     // uses when a lookback is configured; when it is 0 (sweep disabled) pass `scanned:false` so the
     // projector reports UNKNOWN and the store preserves whatever the batch run already indexed, instead
     // of deleting it on every targeted re-projection (ADR-0013).
-    const scanned = this.cfg.attestLookback > 0;
-    const attestations = scanned ? await this.prefetchAttestations(latest) : new Map<string, AttestationHit[]>();
+    const sweep = this.cfg.attestLookback > 0 ? await this.prefetchAttestations(latest) : null;
+    const scanned = !!sweep?.complete;
+    const attestations = sweep?.map ?? new Map<string, AttestationHit[]>();
     const nodes: AgentNode[] = [];
+    // One agent's failure (an RPC error, a malformed record) must not stop its neighbours (audit P9-4): it is
+    // reported in `failed` for the caller to retry, and the batch carries on.
+    const failed: string[] = [];
     for (const sa of sas) {
-      const name = ((await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [sa] }).catch(() => '')) as string) || null;
+     try {
+      // A read that FAILS is not "unnamed": it throws into `failed` and the caller retries (ADR-0013).
+      const name = ((await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [sa], blockNumber: latest })) as string) || null;
       if (!name) continue; // not a named agent → not in the public discovery KB
       nodes.push(await this.projectAgent(sa, name, namehash(name), block, attestations, scanned));
+     } catch (e) {
+      console.log('[indexer] projection failed for one agent, batch continues:', String(sa).slice(0, 64), publicError(e, [this.cfg.rpcUrl, this.cfg.logsRpcUrl]));
+      failed.push(sa);
+     }
     }
-    if (!nodes.length) return { projected: [], custodyTokens: 0, nodes: [] };
-    const tokens = await this.scanCustody(latest, nodes.map((n) => n.smartAgent as Address));
+    if (!nodes.length) return { projected: [], custodyTokens: 0, nodes: [], failed, rejected: [], refusedChildren: [] };
+    // Each agent carries its own custody tokens into its own write (fix-up 2): an agent the store does not write leaves
+    // no tokens behind, and no custody write can fail after the agents it belongs to already stand.
+    const custody = await this.scanCustodyBySa(latest, nodes.map((n) => n.smartAgent as Address));
+    for (const n of nodes) n.custodyTokens = custody.get(n.smartAgent.toLowerCase()) ?? [];
     await this.store.upsert(nodes);
-    await this.store.addCustodyTokens(tokens);
     await this.store.flush();
-    return { projected: nodes.map((n) => n.name as string), custodyTokens: tokens.length, nodes };
+    const { written, rejected, unwritten } = this.flushOutcome(nodes);
+    // `nodes` is what the store HOLDS now — the caller indexes passages from it, so a refused agent is not in it.
+    return { projected: written.map((n) => n.name as string), custodyTokens: written.reduce((k, n) => k + (n.custodyTokens?.length ?? 0), 0), nodes: written, failed: [...failed, ...unwritten], rejected, refusedChildren: this.refusedChildrenOf(written) };
   }
 
-  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[] }> {
+  /** Children a projection saw and refused to write (a card value past a bound), per agent — reported, never silent. */
+  private refusedChildrenOf(nodes: AgentNode[]): Array<{ smartAgent: string; reason: string }> {
+    return nodes.flatMap((n) => n.facets.flatMap((f) => (f.refusedChildren ?? []).map((r) => ({ smartAgent: n.smartAgent, reason: r.reason }))));
+  }
+
+  /** Which of `nodes` the last flush wrote, which it refused for good, and which it could not write (retry). */
+  private flushOutcome(nodes: AgentNode[]): { written: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[] } {
+    // A whole-replacing store that kept its previous snapshot wrote none of them.
+    if (this.store.snapshotNotWritten) return { written: [], rejected: [], unwritten: nodes.map((n) => n.smartAgent) };
+    const rejected = [...(this.store.rejected ?? [])];
+    const unwritten = (this.store.unwritten ?? []).map((u) => u.smartAgent);
+    // A superseded agent's write changed nothing: it is not written (nothing derived from it is published) and not owed.
+    const superseded = (this.store.superseded ?? []).map((u) => u.smartAgent);
+    const out = new Set([...rejected.map((r) => r.smartAgent), ...unwritten, ...superseded]);
+    return { written: nodes.filter((n) => !out.has(n.smartAgent)), rejected, unwritten };
+  }
+
+  /** `custodyNotReplaced` set ⇒ the run is NOT a success: the agents it wrote stand, the custody graph is the one before
+   *  it, and the next full run (or scripts/rebuild-custody.ts) completes the replacement (fix-up 5).
+   *  `snapshotNotWritten` set ⇒ the store replaces its whole content on flush (a snapshot file) and this run did not
+   *  observe every agent and the custody set completely (audit R8-1, R9-3), or the snapshot holds a later block than this
+   *  run's (R9-1): nothing was written and the previous snapshot stands. Offerings a run refused or could not crawl do not
+   *  stop the snapshot: their previous copies are carried into it (R9-2). */
+  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[]; custodyNotReplaced: string | null; snapshotNotWritten: string | null; refusedChildren: Array<{ smartAgent: string; reason: string }> }> {
     const latest = await this.client.getBlockNumber();
-    const attestations = await this.prefetchAttestations(latest);
+    await this.requirePinnedReads(latest);
+    const sweep = await this.prefetchAttestations(latest);
     const acc = new Map<string, AgentNode>();
-    for (const tld of this.cfg.tlds) await this.collect(namehash(tld), 1, Number(latest), attestations, acc);
+    const unread: Hex[] = [];
+    for (const tld of this.cfg.tlds) await this.collect(namehash(tld), 1, Number(latest), sweep.map, sweep.complete, acc, unread);
     const nodes = [...acc.values()];
     const custodyTokens = await this.scanCustody(latest, nodes.map((n) => n.smartAgent as Address));
-    const custodyComplete = this.lastCustodyScanComplete && (nodes.length === 0 || custodyTokens.length > 0);
+    const refusedChildren = this.refusedChildrenOf(nodes);
+    // A node that could not be read may be an agent with custodians: the full replacement waits for a run that read them all.
+    const custodyComplete = unread.length === 0 && this.lastCustodyScanComplete && (nodes.length === 0 || custodyTokens.length > 0);
+    const unreadReason = unread.length ? `${unread.length} name node(s) could not be read at block ${latest} (a node, or the agent under it)` : null;
+    // Every reason this run did not observe everything, known BEFORE anything is written.
+    const incomplete = [
+      unreadReason,
+      custodyComplete || unreadReason ? null : `custody scan incomplete (${custodyTokens.length} tokens for ${nodes.length} agents)`,
+    ].filter((x): x is string => x !== null);
+    if (this.store.replacesWhole && incomplete.length) {
+      const snapshotNotWritten = `snapshot not written: ${incomplete.join('; ')}`;
+      console.warn(`[agent-indexer] ${snapshotNotWritten} — the previous snapshot stands. Fix the cause and re-run.`);
+      return { count: 0, registered: 0, custodyTokens: custodyTokens.length, nodes: [], rejected: [], unwritten: [], custodyNotReplaced: null, snapshotNotWritten, refusedChildren };
+    }
     if (!custodyComplete) {
       console.warn(`[agent-indexer] custody scan INCOMPLETE (${custodyTokens.length} tokens for ${nodes.length} agents) — existing custody graph PRESERVED, not replaced. Fix the RPC and re-run (scripts/rebuild-custody.ts).`);
     }
     await this.store.upsert(nodes);
-    if (custodyComplete) await this.store.setCustodyTokens(custodyTokens);
+    if (custodyComplete) await this.store.setCustodyTokens(custodyTokens, latest);
     await this.store.flush();
-    return { count: nodes.length, registered: nodes.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes };
+    if (this.store.snapshotNotWritten) {
+      console.warn(`[agent-indexer] ${this.store.snapshotNotWritten} — the previous snapshot stands.`);
+      return { count: 0, registered: 0, custodyTokens: custodyTokens.length, nodes: [], rejected: [], unwritten: [], custodyNotReplaced: null, snapshotNotWritten: this.store.snapshotNotWritten, refusedChildren };
+    }
+    const notReplaced = unreadReason ? `custody graph not replaced: ${unreadReason}` : (this.store.custodyNotReplaced ?? null);
+    if (notReplaced) console.warn(`[agent-indexer] ${notReplaced} — existing custody graph PRESERVED. Re-run (or scripts/rebuild-custody.ts) to complete it.`);
+    const { written, rejected, unwritten } = this.flushOutcome(nodes);
+    return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten, custodyNotReplaced: notReplaced, snapshotNotWritten: null, refusedChildren };
   }
 }

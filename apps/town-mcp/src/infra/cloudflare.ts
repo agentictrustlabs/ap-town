@@ -5,6 +5,7 @@
 // Field names are those of the Analytics schema as read on 2026-10-10; the P4 live gate is where they are proven.
 import type { CostSampleV1, InfraResourceKind, InfraSampleV1, PricingV1 } from '@ap-town/town-model';
 import { type FetchLike, failedInfra, infraSample, num, readJson, statusFromErrors } from './common';
+import { clip } from '@ap-town/redact';
 
 export interface CloudflareAccountCfg { id: string; label: string; token: string }
 export const CF_GRAPHQL = 'https://api.cloudflare.com/client/v4/graphql';
@@ -49,7 +50,7 @@ const queryFor = (d: Dataset, dateFilter: boolean): string => `query ($account: 
 async function readDataset(acct: CloudflareAccountCfg, d: Dataset, vars: { from: string; to: string }, dateFilter: boolean, lagClass: InfraSampleV1['lagClass'], at: string, fetchImpl: FetchLike): Promise<InfraSampleV1[]> {
   const r = await readJson<{ data?: { viewer?: { accounts?: Array<{ rows?: Row[] }> } }; errors?: Array<{ message: string }> }>(fetchImpl, CF_GRAPHQL, { method: 'POST', headers: { authorization: `Bearer ${acct.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ query: queryFor(d, dateFilter), variables: { account: acct.id, ...vars } }) });
   if (!r.ok) return [failedInfra('cloudflare', acct.id, `${d.key}:*`, d.kind, lagClass, `${d.key}: ${r.error}`, at)];
-  if (r.data.errors?.length) return [failedInfra('cloudflare', acct.id, `${d.key}:*`, d.kind, lagClass, `${d.key}: ${r.data.errors.map((e) => e.message).join('; ').slice(0, 200)}`, at)];
+  if (r.data.errors?.length) return [failedInfra('cloudflare', acct.id, `${d.key}:*`, d.kind, lagClass, `${d.key}: ${clip(r.data.errors.map((e) => e.message).join('; '), 200)}`, at)];
   const rows = r.data.data?.viewer?.accounts?.[0]?.rows ?? [];
   // KV comes one row per (namespace, action); fold to one sample per namespace.
   const folded = new Map<string, { metrics: Record<string, number | null>; status: InfraSampleV1['status'] }>();

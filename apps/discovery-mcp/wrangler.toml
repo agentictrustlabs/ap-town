@@ -1,6 +1,8 @@
 # Cloudflare Worker — demo-discovery-mcp. MCP tools over the discovery knowledge base (GraphDB).
 # Secrets (set via `wrangler secret put`): GRAPHDB_USER, GRAPHDB_PASSWORD.
 name = "demo-discovery-mcp"
+workers_dev = false
+preview_urls = false
 main = "src/index.ts"
 compatibility_date = "2026-05-19"
 compatibility_flags = ["nodejs_compat"]
@@ -15,6 +17,8 @@ GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents"
 # `wrangler deploy --env faithnet`; secrets: GRAPHDB_USER, GRAPHDB_PASSWORD (`--env faithnet`).
 [env.faithnet]
 name = "demo-discovery-mcp-faithnet"
+workers_dev = false
+preview_urls = false
 
 [env.faithnet.vars]
 GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents-faithnet"
@@ -41,6 +45,8 @@ index_name = "ap-public-kb-faithnet"
 # repository and nothing else. Vectorize: `ap-public-kb-hopechain` (768, cosine, metadata index `kind`), created 2026-10-15.
 [env.hopenet]
 name = "hopechain-discovery-mcp"
+workers_dev = false
+preview_urls = false
 
 [env.hopenet.vars]
 GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents-hopechain"

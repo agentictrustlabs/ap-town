@@ -4,6 +4,7 @@
 // facet. The indexer runs ALL projectors per agent and merges their facets into a single A-box node keyed
 // by the SA. Adding a source = drop a FacetProjector here; the pipeline, store, and UI are unchanged.
 
+import { fetchTextBounded, type PushHostResolver } from '@agenticprimitives/a2a/standard';
 import { parseCapabilityIds } from '@agenticprimitives/capability-claims';
 import { keccak256, toBytes, type Address, type Hex, type PublicClient } from 'viem';
 import { RESOLVER_ABI, NAME_REGISTRY_ABI, REGISTRY_ABI, REGISTRY_STATUS, PROFILE_RESOLVER_ABI, NAME_ATTR_RESOLVER_ABI, RELATIONSHIP_ABI, EDGE_STATUS } from './abi.js';
@@ -13,6 +14,8 @@ import {
   AGENT_TYPE_PRED, SERVICE_ROLE_PRED, agentTypeConcept,
 } from './ontology.js';
 import type { ProjectedChildNode, ProjectedFacet } from './store.js';
+import { iri } from './sparql-terms.js';
+import { answered, isChainAnswer } from './errors.js';
 
 void RESOLVER_ABI;
 
@@ -42,6 +45,8 @@ export interface ProjectCtx {
   /** Whether the Attested-log sweep actually RAN for this projection. An empty `attestations` map with
    *  `attestationsScanned: false` means "unknown", not "none" (ADR-0013) — see the attestation projector. */
   attestationsScanned: boolean;
+  /** Host judgement for record-derived URLs (see `IndexerConfig.outbound`). */
+  outbound?: { resolveHost?: PushHostResolver; requireResolution?: boolean };
 }
 
 export interface FacetProjector {
@@ -64,9 +69,11 @@ const naming: FacetProjector = {
   kind: 'naming',
   async project({ client, nameRegistry, name, node }) {
     const data: Record<string, unknown> = { [PREDICATE.name]: name, [PREDICATE.node]: node };
-    const registeredAt = (await client.readContract({ address: nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'registeredAt', args: [node] }).catch(() => 0n)) as bigint;
+    // Every read of a projection either answers (a revert is the chain's "none") or fails the projection (audit R9-3): an
+    // outage never reads as an empty value, so an agent is never rewritten from a read that did not happen.
+    const registeredAt = (await answered(client.readContract({ address: nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'registeredAt', args: [node] }), 0n)) as bigint;
     if (registeredAt > 0n) data[PREDICATE.nameRegisteredAt] = Number(registeredAt);
-    const expiry = (await client.readContract({ address: nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'expiry', args: [node] }).catch(() => 0n)) as bigint;
+    const expiry = (await answered(client.readContract({ address: nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'expiry', args: [node] }), 0n)) as bigint;
     if (expiry > 0n) data[PREDICATE.nameExpiry] = Number(expiry);
     // spec 346 §8.5 — the root suffix of the on-chain name (`.agent` = untyped legacy; the typed
     // roots name a derived type). A projection of the string, never parsed as authority.
@@ -148,18 +155,18 @@ const profile: FacetProjector = {
   async project({ client, profileResolver, nameResolver, sa, node }) {
     const data: Record<string, unknown> = {};
     for (const [key, iri] of PROFILE_KEYS) {
-      const v = (await client.readContract({ address: profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getStringProperty', args: [sa, pred(key)] }).catch(() => '')) as string;
+      const v = (await answered(client.readContract({ address: profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getStringProperty', args: [sa, pred(key)] }), '')) as string;
       if (v) data[iri] = v;
     }
     for (const [key, iri] of NAME_ATTR_KEYS) {
-      const v = (await client.readContract({ address: nameResolver, abi: NAME_ATTR_RESOLVER_ABI, functionName: 'getString', args: [node, pred(key)] }).catch(() => '')) as string;
+      const v = (await answered(client.readContract({ address: nameResolver, abi: NAME_ATTR_RESOLVER_ABI, functionName: 'getString', args: [node, pred(key)] }), '')) as string;
       if (v) data[iri] = v;
     }
     // spec 346 §2.3 — the SA-keyed derived type (bytes32 enum) → the agentTypeScheme concept, and its role.
-    const typeId = (await client.readContract({ address: profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getBytes32Property', args: [sa, AGENT_TYPE_PRED] }).catch(() => null)) as Hex | null;
+    const typeId = (await answered(client.readContract({ address: profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getBytes32Property', args: [sa, AGENT_TYPE_PRED] }), null)) as Hex | null;
     const concept = agentTypeConcept(typeId);
     if (concept) data[PREDICATE.agentType] = { '@id': concept };
-    const role = (await client.readContract({ address: profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getStringProperty', args: [sa, SERVICE_ROLE_PRED] }).catch(() => '')) as string;
+    const role = (await answered(client.readContract({ address: profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getStringProperty', args: [sa, SERVICE_ROLE_PRED] }), '')) as string;
     if (role) data[PREDICATE.serviceRole] = role;
     // Spec 331 W2 — project the CAPABILITY IDS out of atl:skills as their own triples.
     //
@@ -182,7 +189,7 @@ const profile: FacetProjector = {
     // vocabulary settled, and an agent that has not published since still has its ids there. Same
     // contract, same owner, same kind of value — only the key moved.
     const readProfile = async (curie: string): Promise<string> =>
-      (await client.readContract({ address: profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getStringProperty', args: [sa, pred(curie)] }).catch(() => '')) as string;
+      (await answered(client.readContract({ address: profileResolver, abi: PROFILE_RESOLVER_ABI, functionName: 'getStringProperty', args: [sa, pred(curie)] }), '')) as string;
     const capabilityCsv = (await readProfile('capabilities')) || (await readProfile('skills'));
     if (capabilityCsv) {
       data[PREDICATE.capabilities] = capabilityCsv;
@@ -215,7 +222,9 @@ const registry: FacetProjector = {
         conforms: e.cardHash !== ZERO32 && e.bindingProofHash !== ZERO32 && !!REGISTRY_STATUS[e.status],
         data: { [PREDICATE.lifecycleStatus]: REGISTRY_STATUS[e.status] ?? 'none', [PREDICATE.cardHash]: sha(e.cardHash), [PREDICATE.bindingProofHash]: sha(e.bindingProofHash), [PREDICATE.claimsRoot]: sha(e.claimsRoot), [PREDICATE.expiresAt]: Number(e.expiresAt) || null, live },
       };
-    } catch {
+    } catch (e) {
+      // A revert is the registry's "no such entry"; an outage fails the projection (audit R9-3).
+      if (!isChainAnswer(e)) throw e;
       return { kind: 'registry', present: false, shapeIri: SHAPE.RegistryEntry, conforms: true, data: {} };
     }
   },
@@ -232,6 +241,11 @@ const registry: FacetProjector = {
  *  "?a ap:hasRelationship [ ap:relationshipType 'RECOMMENDS' ; ap:edgeStatus 'active' ]" rather than
  *  parsing a stringified blob. The agent itself additionally carries flat, denormalized scalars
  *  (edgeCount / activeEdgeCount) and one `ap:relatedAgent` triple per counterparty, for cheap ranking. */
+/** The agent-level predicates each child-bearing facet alone writes: kept as indexed when that facet is unobserved. */
+const RELATIONSHIP_AGENT_PREDICATES = [PREDICATE.edgeCount, PREDICATE.activeEdgeCount, PREDICATE.relObject, PREDICATE.edgeDirection];
+const ATTESTATION_AGENT_PREDICATES = [PREDICATE.attestationCount, PREDICATE.validAttestationCount, PREDICATE.independentEndorserCount];
+const OFFERINGS_AGENT_PREDICATES = [PREDICATE.sourceEndpoint, PREDICATE.observedAt];
+
 const relationship: FacetProjector = {
   kind: 'relationship',
   async project({ client, relationship: rel, sa, chainId }): Promise<ProjectedFacet> {
@@ -250,7 +264,14 @@ const relationship: FacetProjector = {
         };
       }));
     };
-    const edges = [...(await collect('getEdgesBySubject', 'subject')), ...(await collect('getEdgesByObject', 'object'))];
+    // A revert leaves the edges unobserved: the store keeps the indexed ones and this facet's agent-level predicates. An
+    // outage fails the projection, so the agent is not rewritten at all (audit R9-3).
+    let edges: Awaited<ReturnType<typeof collect>>;
+    try { edges = [...(await collect('getEdgesBySubject', 'subject')), ...(await collect('getEdgesByObject', 'object'))]; }
+    catch (e) {
+      if (!isChainAnswer(e)) throw e;
+      return { kind: 'relationship', present: false, shapeIri: null, conforms: true, data: {}, keeps: RELATIONSHIP_AGENT_PREDICATES, pending: 'the relationship registry did not answer; indexed edges kept' };
+    }
     // The edge node's IRI comes from the deterministic ON-CHAIN edgeId, so both endpoints converge on one
     // subject — its triples are therefore stated ABSOLUTELY (subject/object), never relative to the side
     // being projected. The endpoint-relative view (counterparty + direction) lives on the agent.
@@ -312,7 +333,7 @@ const attestation: FacetProjector = {
       [PREDICATE.independentEndorserCount]: independentIssuers.size,
     };
     if (!attestationsScanned) {
-      return { kind: 'attestation', present: false, shapeIri: null, conforms: true, data: {}, pending: 'attestation log sweep not run for this projection — existing attestations preserved' };
+      return { kind: 'attestation', present: false, shapeIri: null, conforms: true, data: {}, keeps: ATTESTATION_AGENT_PREDICATES, pending: 'attestation log sweep not run or not complete for this projection — existing attestations preserved' };
     }
     // Per-attestation child nodes carry the RAW facts (issuer, valid, and for an endorsement the endorsed
     // capability's schemaId + issued-at). Per-capability independence and staleness decay are applied by the
@@ -344,6 +365,43 @@ interface CardOffering {
 }
 interface OfferingsCard { ok?: boolean; agentId?: string; view?: string; observedAt?: number; offerings?: CardOffering[] }
 
+/** The card is attacker-authored JSON (P9-1/P9-4): a field is accepted only as the type the projection expects —
+ *  a string, a list of strings, a finite number — and anything else is dropped, never coerced. The length bounds sit
+ *  far above what a public card carries; an offering past one is REFUSED whole and reported (its indexed node is kept),
+ *  never written truncated (fix-up 7). A skillId bound keeps the offering's IRI inside the IRI bound. */
+const CARD_TEXT_MAX = 16_384;
+const CARD_LIST_MAX = 256;
+const SKILL_ID_MAX = 4096;
+const CARD_BYTES_MAX = 512 * 1024;
+/** Offerings indexed per agent. Past it, each further offering is refused ALONE and keeps what is stored for it (rule 2,
+ *  audit R9-2) — the list is never emptied. 10,000 is far above any plausible public card;
+ *  the card's byte cap (512 KiB) is what bounds the work. */
+export const CARD_OFFERINGS_MAX = 10_000;
+export const cardText = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 && v.length <= CARD_TEXT_MAX ? v : undefined);
+export const cardTexts = (v: unknown): string[] | undefined => {
+  if (!Array.isArray(v)) return undefined;
+  const out = v.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= CARD_TEXT_MAX).slice(0, CARD_LIST_MAX);
+  return out.length ? out : undefined;
+};
+/** Why one offering cannot be indexed as served (a text field or the capability list past its bound), or null. */
+function overBound(o: CardOffering): string | null {
+  for (const f of ['version', 'name', 'description', 'effect', 'exposure', 'family', 'status'] as const) {
+    const v = o[f] as unknown;
+    if (typeof v === 'string' && v.length > CARD_TEXT_MAX) return `${f} is ${v.length} characters, over ${CARD_TEXT_MAX}`;
+  }
+  const caps = o.requiredCapabilities as unknown;
+  if (Array.isArray(caps)) {
+    if (caps.length > CARD_LIST_MAX) return `requiredCapabilities has ${caps.length} entries, over ${CARD_LIST_MAX}`;
+    if (caps.some((c) => typeof c === 'string' && c.length > CARD_TEXT_MAX)) return `a requiredCapability is over ${CARD_TEXT_MAX} characters`;
+  }
+  return null;
+}
+/** `v` when it is expressible as an IRI term, else null. */
+function nameable(v: string): string | null {
+  try { iri(v); return v; } catch { return null; }
+}
+export const cardInstant = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 4e12 ? Math.floor(v) : undefined);
+
 const CRAWL_TIMEOUT_MS = 5000;
 /** sha256 of the raw card body (provenance digest). Web Crypto is available in the Worker (nodejs_compat)
  *  + Node 20 runtimes the indexer runs in. */
@@ -367,59 +425,105 @@ async function digestOf(body: string): Promise<string> {
  *  the Node CLI can — so the Worker cron's crawl always fails and MUST leave the CLI-populated offerings be. */
 const offerings: FacetProjector = {
   kind: 'offerings',
-  async project({ client, nameResolver, sa, node, chainId }): Promise<ProjectedFacet> {
+  async project({ client, nameResolver, sa, node, chainId, outbound }): Promise<ProjectedFacet> {
     // Failure/unknown: NO children key → store preserves existing offering nodes (never wipes on a failed read).
-    const unknown = (pending?: string): ProjectedFacet => ({ kind: 'offerings', present: false, shapeIri: SHAPE.Offering, conforms: true, data: {}, pending });
+    const unknown = (pending?: string): ProjectedFacet => ({ kind: 'offerings', present: false, shapeIri: SHAPE.Offering, conforms: true, data: {}, keeps: OFFERINGS_AGENT_PREDICATES, pending });
     // a2aEndpoint is a node-keyed record on the AgentNameResolver (spec 280) — NOT on the profile resolver.
-    const a2a = (await client.readContract({ address: nameResolver, abi: NAME_ATTR_RESOLVER_ABI, functionName: 'getString', args: [node, pred('a2aEndpoint')] }).catch(() => '')) as string;
+    const a2a = (await answered(client.readContract({ address: nameResolver, abi: NAME_ATTR_RESOLVER_ABI, functionName: 'getString', args: [node, pred('a2aEndpoint')] }), '')) as string;
     if (!a2a) return unknown();
     const url = `${a2a.replace(/\/$/, '')}/offerings?view=public`;
+    // A crawl reason names the URL as the on-chain record gives it, path and query included: it is public data. A
+    // configured secret in it is removed at the process boundary by the one exact-match rule (fix-up 7).
+    const shown = url;
+    // ONE deadline for the whole crawl, started before the host is resolved (audit P9-11, fix-up 4): the package's own
+    // timer starts only after its resolution step, so resolution and fetch are both bound to this signal as well.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new Error(`${shown} did not answer within ${CRAWL_TIMEOUT_MS} ms`)), CRAWL_TIMEOUT_MS);
+    const resolveHost = outbound?.resolveHost;
+    const bounded = { ...outbound, ...(resolveHost ? { resolveHost: (h: string) => untilAborted(resolveHost(h), deadline.signal) } : {}) };
     try {
-      const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(CRAWL_TIMEOUT_MS) });
-      if (!res.ok) return unknown(`crawl ${url} → HTTP ${res.status}`);
-      const text = await res.text();
+      // A record-derived URL: https only, no redirects, a deadline and a byte cap (P9-11) — the package's bounded fetch.
+      const { res, text } = await fetchTextBounded((u, i) => fetch(u, { ...i, signal: i?.signal ? AbortSignal.any([i.signal, deadline.signal]) : deadline.signal }), url, { headers: { accept: 'application/json' } }, { timeoutMs: CRAWL_TIMEOUT_MS, maxBytes: CARD_BYTES_MAX, ...bounded });
+      if (!res.ok) return unknown(`crawl ${shown} → HTTP ${res.status}`);
       const card = JSON.parse(text) as OfferingsCard;
+      if (typeof card !== 'object' || card === null) return unknown(`crawl ${shown} → card is not an object`);
       // Single-tenant trust check: the host must claim exactly this SA, or we don't index its offerings.
-      if (card.agentId && card.agentId.toLowerCase() !== sa.toLowerCase()) {
-        return unknown(`crawl ${url} → agentId ${card.agentId} ≠ ${sa} (foreign-SA card; not indexed)`);
+      if (card.agentId !== undefined && (typeof card.agentId !== 'string' || card.agentId.toLowerCase() !== sa.toLowerCase())) {
+        return unknown(`crawl ${shown} → agentId ${card.agentId} ≠ ${sa} (foreign-SA card; not indexed)`);
       }
-      const list = Array.isArray(card.offerings) ? card.offerings : [];
-      const observedAt = typeof card.observedAt === 'number' ? card.observedAt : Math.floor(Date.now() / 1000);
+      // A card that reports its own read FAILED (`ok: false`), or carries no offerings list, is an observation that did
+      // not happen — unknown, never "zero offerings" (fix-up 3). The store then keeps what it holds.
+      if (card.ok !== undefined && card.ok !== true) return unknown(`crawl ${shown} → the card reports its read failed`);
+      if (!Array.isArray(card.offerings)) return unknown(`crawl ${shown} → card has no offerings list`);
+      const observedAt = cardInstant(card.observedAt) ?? Math.floor(Date.now() / 1000);
       const cardDigest = await digestOf(text);
-      const children: ProjectedChildNode[] = list.filter((o) => o.skillId).map((o) => {
+      // Each entry is judged ALONE (rule 2, audit R8-2/R9-2): one that is malformed, past a bound, or past the count
+      // indexed is refused, reported, and keeps what is stored for it; its siblings are written. A refused entry is named
+      // by the IRI it would have; one that names no skill at all is `unidentified`, and the store then deletes no stored
+      // offering of this agent on this write.
+      const refusedChildren: NonNullable<ProjectedFacet['refusedChildren']> = [];
+      const accepted: CardOffering[] = [];
+      (card.offerings as unknown[]).forEach((entry, i) => {
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) { refusedChildren.push({ iri: null, unidentified: true, reason: `offering #${i}: not an object` }); return; }
+        const o = entry as CardOffering;
+        if (typeof o.skillId !== 'string' || !o.skillId.trim()) { refusedChildren.push({ iri: null, unidentified: true, reason: `offering #${i}: no usable skillId` }); return; }
+        const id = o.skillId;
+        const reason = i >= CARD_OFFERINGS_MAX ? `past the ${CARD_OFFERINGS_MAX} offerings indexed per agent`
+          : id.length > SKILL_ID_MAX ? `skillId is ${id.length} characters, over ${SKILL_ID_MAX}` : overBound(o);
+        if (reason) refusedChildren.push({ iri: nameable(offeringIri(chainId, sa, id)), reason: `offering ${id.slice(0, 80)}: ${reason}` });
+        else accepted.push(o);
+      });
+      const children: ProjectedChildNode[] = accepted.map((o) => {
         const data: Record<string, string | number | string[]> = {
-          [PREDICATE.skillId]: o.skillId!,
+          [PREDICATE.skillId]: cardText(o.skillId)!,
           [PREDICATE.sourceEndpoint]: a2a,
           [PREDICATE.observedAt]: observedAt,
           [PREDICATE.cardDigest]: cardDigest,
         };
-        if (o.version) data[PREDICATE.offeringVersion] = o.version;
-        if (o.name) data[PREDICATE.offeringName] = o.name;
+        if (cardText(o.version)) data[PREDICATE.offeringVersion] = cardText(o.version)!;
+        if (cardText(o.name)) data[PREDICATE.offeringName] = cardText(o.name)!;
         // G8, third writer — an OFFERING's blurb, not an agent's. Distinct subject, so nothing was ever
         // clobbered here; but `approf:description` is domain-restricted to `approf:AgentProfile`, so this
         // typed every crawled Offering as an agent profile. `apdisc:offeringDescription` mirrors
         // `apdisc:offeringName` directly above it. Nothing read the old triple (the MCP's getOfferings
         // never selected it), so no consumer regresses.
-        if (o.description) data[PREDICATE.offeringDescription] = o.description;
-        if (o.effect) data[PREDICATE.effect] = o.effect;
-        if (o.exposure) data[PREDICATE.exposure] = o.exposure;
-        if (o.family) data[PREDICATE.offeringFamily] = o.family;
+        if (cardText(o.description)) data[PREDICATE.offeringDescription] = cardText(o.description)!;
+        if (cardText(o.effect)) data[PREDICATE.effect] = cardText(o.effect)!;
+        if (cardText(o.exposure)) data[PREDICATE.exposure] = cardText(o.exposure)!;
+        if (cardText(o.family)) data[PREDICATE.offeringFamily] = cardText(o.family)!;
         if (typeof o.hasInputSchema === 'boolean') data[PREDICATE.hasInputSchema] = String(o.hasInputSchema);
-        if (o.status) data[PREDICATE.offeringStatus] = o.status;
-        if (o.requiredCapabilities?.length) data[PREDICATE.requiredCapability] = o.requiredCapabilities;
-        return { iri: offeringIri(chainId, sa, o.skillId!), type: OFFERING_CLASS, linkPredicate: PREDICATE.hasOffering, data };
+        if (cardText(o.status)) data[PREDICATE.offeringStatus] = cardText(o.status)!;
+        const caps = cardTexts(o.requiredCapabilities);
+        if (caps) data[PREDICATE.requiredCapability] = caps;
+        return { iri: offeringIri(chainId, sa, cardText(o.skillId)!), type: OFFERING_CLASS, linkPredicate: PREDICATE.hasOffering, data };
       });
       // Successful crawl → present:true (even with zero offerings, so the store refreshes/clears stale ones).
       // `childLink` declares the predicate this facet OWNS, so a successful crawl that returns ZERO
       // offerings still clears the agent's stale ones (with no child in the array, the store has nothing
       // else to read the predicate off). Preserves the pre-existing behaviour now that the store tracks
       // freshness per link predicate rather than assuming hasOffering is the only one.
-      return { kind: 'offerings', present: true, shapeIri: SHAPE.Offering, conforms: true, data: { [PREDICATE.sourceEndpoint]: a2a, [PREDICATE.observedAt]: observedAt }, children, childLink: PREDICATE.hasOffering };
+      return {
+        kind: 'offerings', present: true, shapeIri: SHAPE.Offering, conforms: true, data: { [PREDICATE.sourceEndpoint]: a2a, [PREDICATE.observedAt]: observedAt }, children, childLink: PREDICATE.hasOffering,
+        ...(refusedChildren.length ? { refusedChildren, pending: `refused ${refusedChildren.length} offering(s): ${refusedChildren.slice(0, 5).map((r) => r.reason).join('; ')}${refusedChildren.length > 5 ? '; …' : ''}` } : {}),
+      };
     } catch (e) {
-      return unknown(`crawl ${url} → ${String((e as Error)?.message ?? e)}`);
+      if (deadline.signal.aborted) return unknown(`crawl ${shown} → did not answer within ${CRAWL_TIMEOUT_MS} ms`);
+      return unknown(`crawl ${shown} → ${String((e as Error)?.message ?? e)}`);
+    } finally {
+      clearTimeout(timer);
     }
   },
 };
+
+/** `p`, or a rejection as soon as `signal` aborts — whichever comes first. */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then((v) => { signal.removeEventListener('abort', onAbort); resolve(v); }, (e) => { signal.removeEventListener('abort', onAbort); reject(e); });
+  });
+}
 
 /** The projector registry — every PUBLIC source that relates to a Smart Agent (on-chain + the agent's own
  *  public A2A card, ADR-0040 amended). Extend here. */

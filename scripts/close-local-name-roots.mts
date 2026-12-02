@@ -24,6 +24,9 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { agentNameRegistryAbi, namehash } from '@agenticprimitives/agent-naming';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
 import { TOWNS } from '../packages/town-model/src/towns.generated';
+import { redactScript } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const ZERO: Address = '0x0000000000000000000000000000000000000000';
 const arg = (name: string): string | null => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? process.argv[i + 1] ?? null : null; };

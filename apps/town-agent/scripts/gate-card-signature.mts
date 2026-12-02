@@ -16,6 +16,9 @@ import {
   decodeProtectedHeader, verifySmartAgentCardBinding, generateA2ACardSigningKey,
 } from '@agenticprimitives/agent-profile/a2a';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
+import { redactScript, clip } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const origin = (arg('origin') ?? 'https://town.faithnet.io').replace(/\/$/, '');
@@ -53,7 +56,7 @@ else {
   else ok('the published key hashes to its kid (RFC 7638) — nothing was swapped');
   const key = await importVerificationKey(jwk, 'ES256');
   const v = await verifyA2ACardSignatures(card as never, { keys: () => key });
-  if (!v.ok) bad(`the signature does not verify over the served bytes: ${JSON.stringify(v).slice(0, 160)}`);
+  if (!v.ok) bad(`the signature does not verify over the served bytes: ${clip(JSON.stringify(v), 160)}`);
   else ok('the signature verifies over the card\'s own RFC 8785 canonical bytes');
   // REFUSAL: change one character and the same key must reject it.
   const tampered = { ...card, description: `${String(card.description)} ` };

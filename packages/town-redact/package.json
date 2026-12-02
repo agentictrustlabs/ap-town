@@ -1,0 +1,19 @@
+{
+  "name": "@ap-town/redact",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The one redaction rule at every process boundary of ap-town (audit fix-up 5): no configured secret, and no secret-bearing part of a configured URL, in a Worker's responses, thrown errors or logs, or in a script's output. Pure; no dependencies.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.0",
+    "typescript": "5.7.3",
+    "vitest": "4.1.8"
+  }
+}

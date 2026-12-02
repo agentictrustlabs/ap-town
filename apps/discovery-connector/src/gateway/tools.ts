@@ -3,8 +3,9 @@
 import { findServices, type FindServicesResult } from '../catalog.js';
 import type { DiscoveryEnv } from '../ard-client.js';
 import { mintHandle, verifyHandle, type HandlePayloadV1 } from './handle.js';
-import { fetchCard, sendMessage, getTask, translateTask, sha256Hex, type GatewayIdentity } from './a2a-client.js';
+import { fetchCard, sendMessage, getTask, translateTask, sha256Hex, shownUrl, type GatewayIdentity } from './a2a-client.js';
 import { DISCOVERY_NOTE } from '../whitelabel.js';
+import { clip } from '@ap-town/redact';
 
 export interface GatewayEnv extends DiscoveryEnv {
   HANDLE_SECRET?: string;
@@ -45,7 +46,7 @@ async function traceFor(flowId: string, hop: string): Promise<{ traceId: string;
 }
 
 function logHop(flowId: string, hop: FlowHop): FlowHop {
-  console.log(`[flow ${flowId}] ${hop.hop} ${hop.ms}ms ${JSON.stringify({ ...(hop.request ?? {}), ...(hop.response ?? {}) }).slice(0, 400)}`);
+  console.log(`[flow ${flowId}] ${hop.hop} ${hop.ms}ms ${clip(JSON.stringify({ ...(hop.request ?? {}), ...(hop.response ?? {}) }), 400)}`);
   return hop;
 }
 
@@ -89,7 +90,7 @@ export async function discoverAgents(env: GatewayEnv, args: { intent?: string; t
     const target = await mintHandle(env.HANDLE_SECRET!, { anchor: sv.key ?? '', name: sv.name, cardUrl: sv.card, endpoint: c.endpoint, cardDigest: c.digest, registry, ...(receipt ? { receipt } : {}), ...(sv.capabilities[0] ? { skill: sv.capabilities[0] } : {}) });
     return { ...sv, target, skills: (c.card.skills ?? []).map((s) => ({ id: s.id, name: s.name })) };
   }));
-  const trace = { flowId, hops: [logHop(flowId, { hop: 'gateway.discover', ms: Date.now() - t0, request: { registry: found.query.registry, query: { text: found.query.text, ...(found.query.capability ? { capability: found.query.capability } : {}), ...(found.query.language ? { language: found.query.language } : {}) } }, response: { results: agents.length, withTarget: agents.filter((a) => a.target).length, cards: agents.map((a) => a.card).filter(Boolean) } })] };
+  const trace = { flowId, hops: [logHop(flowId, { hop: 'gateway.discover', ms: Date.now() - t0, request: { registry: found.query.registry, query: { text: found.query.text, ...(found.query.capability ? { capability: found.query.capability } : {}), ...(found.query.language ? { language: found.query.language } : {}) } }, response: { results: agents.length, withTarget: agents.filter((a) => a.target).length, cards: agents.map((a) => a.card).filter(Boolean).map((u) => shownUrl(u as string)) } })] };
   return { ...found, agents, trace, note: `${found.note} ${GATEWAY_NOTE} Pass an agent's "target" to invoke_agent; it is the only way to reach it through this gateway. Pass trace.flowId as "flow" to the next calls to keep one trace.` };
 }
 
@@ -101,7 +102,7 @@ export async function inspectAgent(env: GatewayEnv, args: { target?: string; flo
   if (!v.ok) return { refused: v.refused, note: DISCOVERY_NOTE };
   const c = await fetchCard(v.payload.cardUrl, fetchImpl);
   if (!c.ok) return { refused: c.refused, handle: publicOf(v.payload), note: DISCOVERY_NOTE };
-  const trace = { flowId, hops: [logHop(flowId, { hop: 'gateway.inspect', ms: Date.now() - t0, request: { cardUrl: v.payload.cardUrl }, response: { name: c.card.name, endpoint: c.endpoint, cardMatchesPin: c.digest === v.payload.cardDigest } })] };
+  const trace = { flowId, hops: [logHop(flowId, { hop: 'gateway.inspect', ms: Date.now() - t0, request: { cardUrl: shownUrl(v.payload.cardUrl) }, response: { name: c.card.name, endpoint: c.endpoint ? shownUrl(c.endpoint) : null, cardMatchesPin: c.digest === v.payload.cardDigest } })] };
   return { trace, handle: publicOf(v.payload), card: { name: c.card.name, description: c.card.description, provider: c.card.provider, skills: (c.card.skills ?? []).map((s) => ({ id: s.id, name: s.name, description: s.description })), interfaces: (c.card.supportedInterfaces ?? []).map((i) => ({ binding: i.protocolBinding, version: i.protocolVersion })) }, cardMatchesPin: c.digest === v.payload.cardDigest, endpointMatchesPin: c.endpoint === v.payload.endpoint, note: DISCOVERY_NOTE };
 }
 
@@ -121,10 +122,10 @@ export async function continueTask(env: GatewayEnv, args: { target?: string; tas
   if ('refused' in id) return { refused: id.refused, note: GATEWAY_NOTE };
   const c = await fetchCard(v.payload.cardUrl, fetchImpl);
   if (!c.ok) return { refused: c.refused, note: GATEWAY_NOTE };
-  if (c.endpoint !== v.payload.endpoint) return { refused: `the card at ${v.payload.cardUrl} now names ${c.endpoint ?? 'no'} A2A endpoint, not the one this handle pinned — discover again`, note: GATEWAY_NOTE };
+  if (c.endpoint !== v.payload.endpoint) return { refused: `the card at ${shownUrl(v.payload.cardUrl)} now names ${c.endpoint ? shownUrl(c.endpoint) : 'no'} A2A endpoint, not the one this handle pinned — discover again`, note: GATEWAY_NOTE };
   const tc = await traceFor(flowId, 'continue');
   const sent = await sendMessage(id, v.payload.endpoint, String(args.note ?? '').trim(), { taskId, fetch: fetchImpl, flowId, data: answer, traceparent: tc.traceparent, tracestate: tc.tracestate });
-  const hop = { hop: 'gateway.continue', ms: Date.now() - t0, request: { endpoint: v.payload.endpoint, as: id.agent, taskId, fields: Object.keys(answer) } };
+  const hop = { hop: 'gateway.continue', ms: Date.now() - t0, request: { endpoint: shownUrl(v.payload.endpoint), as: id.agent, taskId, fields: Object.keys(answer) } };
   if (!sent.ok) { logHop(flowId, { ...hop, response: { refused: sent.refused } }); return { refused: sent.refused, agent: publicOf(v.payload), trace: { flowId, hops: [] }, note: GATEWAY_NOTE }; }
   const t = translateTask(sent.task);
   const agentTrace = lastArtifact(t.artifacts, 'trace');
@@ -145,12 +146,12 @@ export async function invokeAgent(env: GatewayEnv, args: { target?: string; mess
   // The card is read AGAIN and must still name the endpoint the handle pinned — a changed card is said, not followed.
   const c = await fetchCard(v.payload.cardUrl, fetchImpl);
   if (!c.ok) return { refused: c.refused, note: GATEWAY_NOTE };
-  if (c.endpoint !== v.payload.endpoint) return { refused: `the card at ${v.payload.cardUrl} now names ${c.endpoint ?? 'no'} A2A endpoint, not the one this handle pinned — discover again`, note: GATEWAY_NOTE };
+  if (c.endpoint !== v.payload.endpoint) return { refused: `the card at ${shownUrl(v.payload.cardUrl)} now names ${c.endpoint ? shownUrl(c.endpoint) : 'no'} A2A endpoint, not the one this handle pinned — discover again`, note: GATEWAY_NOTE };
   const tCard = Date.now() - t0; const t1 = Date.now();
   const referral = { registry: v.payload.registry, ...(v.payload.receipt ? { receipt: v.payload.receipt } : {}) };
   const tc = await traceFor(flowId, 'invoke');
   const sent = await sendMessage(id, v.payload.endpoint, text, { ...(args.task ? { taskId: args.task } : {}), ...(args.context ? { contextId: args.context } : {}), fetch: fetchImpl, flowId, referral, traceparent: tc.traceparent, tracestate: tc.tracestate });
-  if (!sent.ok) { logHop(flowId, { hop: 'gateway.invoke', ms: Date.now() - t1, request: { endpoint: v.payload.endpoint, chars: text.length }, response: { refused: sent.refused } }); return { refused: sent.refused, agent: publicOf(v.payload), trace: { flowId, hops: [] }, note: GATEWAY_NOTE }; }
+  if (!sent.ok) { logHop(flowId, { hop: 'gateway.invoke', ms: Date.now() - t1, request: { endpoint: shownUrl(v.payload.endpoint), chars: text.length }, response: { refused: sent.refused } }); return { refused: sent.refused, agent: publicOf(v.payload), trace: { flowId, hops: [] }, note: GATEWAY_NOTE }; }
   const t = translateTask(sent.task);
   // The target's own trace artifact (its run: playbook, planner, steps, outputs) is lifted into this trace as
   // the next hop, so one object tells the whole story; the artifact stays on the task as well.
@@ -160,8 +161,8 @@ export async function invokeAgent(env: GatewayEnv, args: { target?: string; mess
     // Spec 390 W2 — the W3C trace every hop of this flow rode under; the target's run echoes it (agent.run.traceId).
     traceId: tc.traceId,
     hops: [
-      logHop(flowId, { hop: 'gateway.card', ms: tCard, request: { cardUrl: v.payload.cardUrl }, response: { endpoint: c.endpoint, cardMatchesPin: c.digest === v.payload.cardDigest } }),
-      logHop(flowId, { hop: 'gateway.invoke', ms: Date.now() - t1, request: { endpoint: v.payload.endpoint, as: id.agent, method: args.task ? 'SendMessage(taskId)' : 'SendMessage', chars: text.length }, response: { taskId: t.taskId, state: t.state, artifacts: t.artifacts.map((a) => a.name ?? '?'), chars: t.text.length, ...(t.needs ? { needs: t.needs } : {}) } }),
+      logHop(flowId, { hop: 'gateway.card', ms: tCard, request: { cardUrl: shownUrl(v.payload.cardUrl) }, response: { endpoint: c.endpoint ? shownUrl(c.endpoint) : null, cardMatchesPin: c.digest === v.payload.cardDigest } }),
+      logHop(flowId, { hop: 'gateway.invoke', ms: Date.now() - t1, request: { endpoint: shownUrl(v.payload.endpoint), as: id.agent, method: args.task ? 'SendMessage(taskId)' : 'SendMessage', chars: text.length }, response: { taskId: t.taskId, state: t.state, artifacts: t.artifacts.map((a) => a.name ?? '?'), chars: t.text.length, ...(t.needs ? { needs: t.needs } : {}) } }),
       ...(agentTrace ? [{ ...agentTrace, hop: 'agent.run', ms: Number(agentTrace.ms ?? 0) }] : []),
     ],
   };
@@ -182,5 +183,5 @@ export async function getTaskTool(env: GatewayEnv, args: { target?: string; task
 }
 
 function publicOf(p: HandlePayloadV1): Record<string, unknown> {
-  return { anchor: p.anchor, name: p.name, card: p.cardUrl, registry: p.registry, ...(p.skill ? { skill: p.skill } : {}), expiresAt: new Date(p.expiresAt * 1000).toISOString() };
+  return { anchor: p.anchor, name: p.name, card: shownUrl(p.cardUrl), registry: p.registry, ...(p.skill ? { skill: p.skill } : {}), expiresAt: new Date(p.expiresAt * 1000).toISOString() };
 }

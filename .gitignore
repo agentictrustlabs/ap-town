@@ -11,8 +11,7 @@ live-gates-report.json
 *.local.json
 .vercel/
 
-# No root lock committed (as ap-home): the install resolves the pinned set fresh.
-pnpm-lock.yaml
+# pnpm-lock.yaml IS committed (audit P8-9): CI and every deploy install with --frozen-lockfile.
 
 # The card-signing key and the released bundle inputs: operator-held, never committed.
 .secrets/

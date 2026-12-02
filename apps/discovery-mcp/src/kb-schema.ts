@@ -24,7 +24,7 @@
 // credential make that agent act — and is neither membership nor authority (tbox/core.ttl says so at
 // length). Advertising the class here would hand a query-writing model the exact term finding KC-2b says
 // nobody should be querying, and would invite answering "what am I part of" from control of a key.
-import { sparqlSelect, type Env } from './graphdb.js';
+import { sparqlSelect, isIriRef, type Env } from './graphdb.js';
 
 const AP_NS = 'https://agenticprimitives.dev/ns/';
 /** Never described, never suggested — see the header. Matched on the IRI so a rename cannot slip past. */
@@ -61,8 +61,10 @@ const firstSentence = (text: string): string => {
 
 async function describe(env: Env, iris: string[]): Promise<Map<string, { label?: string; comment?: string }>> {
   const out = new Map<string, { label?: string; comment?: string }>();
-  if (!iris.length) return out;
-  const values = iris.map((i) => `<${i}>`).join(' ');
+  // These IRIs were read from the graph: one that cannot be written as `<…>` gets no label (audit P9-1), never syntax.
+  const safe = iris.filter(isIriRef);
+  if (!safe.length) return out;
+  const values = safe.map((i) => `<${i}>`).join(' ');
   const rows = await sparqlSelect(env, `
     SELECT ?t ?label ?comment WHERE {
       VALUES ?t { ${values} }
@@ -85,10 +87,24 @@ async function describe(env: Env, iris: string[]): Promise<Map<string, { label?:
 /** One isolate-local cache. The schema changes when the indexer runs, not per request, and rebuilding it
  *  costs four round trips to GraphDB — which a per-question generation loop would otherwise pay every time. */
 let cached: { at: number; value: KbSchema } | null = null;
+let building: Promise<KbSchema> | null = null;
 const TTL_MS = 10 * 60 * 1000;
+/** A caller's refresh (`fresh: true`) rebuilds a schema older than this, and is answered from the cache otherwise: at
+ *  most one rebuild a minute per isolate however often it is asked (audit P9-8), and a completed indexing change is
+ *  reflected within a minute (fix-up 7). */
+export const REFRESH_MIN_MS = 60 * 1000;
 
-export async function kbSchema(env: Env, opts: { fresh?: boolean } = {}): Promise<KbSchema> {
-  if (!opts.fresh && cached && Date.now() - cached.at < TTL_MS) return cached.value;
+/** The schema, with `maxAgeSeconds`: the most this answer may lag the store (60 on a refresh, 600 otherwise). */
+export async function kbSchema(env: Env, opts: { fresh?: boolean } = {}): Promise<KbSchema & { maxAgeSeconds: number }> {
+  const maxAge = opts.fresh ? REFRESH_MIN_MS : TTL_MS;
+  const stamp = (v: KbSchema) => ({ ...v, maxAgeSeconds: maxAge / 1000 });
+  if (cached && Date.now() - cached.at < maxAge) return stamp(cached.value);
+  // Concurrent callers share one rebuild.
+  building ??= build(env).finally(() => { building = null; });
+  return stamp(await building);
+}
+
+async function build(env: Env): Promise<KbSchema> {
 
   const [classRows, propRows] = await Promise.all([
     sparqlSelect(env, `

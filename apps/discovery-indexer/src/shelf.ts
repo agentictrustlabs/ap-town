@@ -17,12 +17,15 @@
 //
 // A hint is only a hint: `{owner, entryId}` — two public identifiers, no content. Losing one costs freshness; forging one
 // costs a read of the owner's own public lane, which answers exactly what it answers anyone.
-import type { Address, Hex, PublicClient } from 'viem';
+import { hashMessage, type Address, type Hex, type PublicClient } from 'viem';
 import { parseSessionWrappedSignature, verifySessionLeafSignatureAt } from '@agenticprimitives/a2a';
+import { fetchTextBounded, OUTBOUND_CARD_MAX_BYTES } from '@agenticprimitives/a2a/standard';
 import { hashDelegation } from '@agenticprimitives/delegation';
 import { canonicalDigest, computeLockDigest, computeReleaseId } from '@agenticprimitives/content-storage';
 import { PUBLISHED_WORK_TERMS as W, SHELF_GRAPH } from '@agenticprimitives/ontology';
+import { iri, lit } from './sparql-terms.js';
 import { writePassages, type VectorWriter, type WorkersAi } from './vectors.js';
+import { isChainAnswer, publicError } from './errors.js';
 
 export interface ShelfHint { owner: string; entryId: string }
 
@@ -50,6 +53,8 @@ export interface ShelfDeps {
   previousIds: (key: string) => Promise<string[]>;
   rememberIds: (key: string, ids: string[]) => Promise<void>;
   now?: () => Date;
+  /** The configured URLs whose tokens a reason must never carry (the chain gateway's, GraphDB's). */
+  secretUrls?: ReadonlyArray<string | undefined>;
 }
 
 export type ShelfOutcome =
@@ -63,7 +68,18 @@ const ENTRY_RE = /^[A-Za-z0-9_-]{1,64}$/;
  *  not (spec 413 §5) — the manifest's facts belong in the graph as facts, not in the index as text. */
 const PAGE_KINDS = new Set(['md', 'skill']);
 const LANE_PAGE_MAX = 40;
+/** Every read here is of a URL the chain or a card named (audit P9-11): https only, no redirect followed, a deadline and
+ *  a byte cap per response — the package's bounded fetch, over whichever transport `fetchPublic` is — and a cap on the
+ *  whole text. A work longer than that is not projected (and not withdrawn: it was not read). */
+const LANE_TIMEOUT_MS = 10_000;
+const LANE_PAGE_BYTES = 1024 * 1024;
+const SHELF_TEXT_MAX = 2 * 1024 * 1024;
+const bounded = (deps: ShelfDeps, url: string, init: RequestInit, maxBytes: number) =>
+  fetchTextBounded((u, i) => deps.fetchPublic(u, i), url, init, { timeoutMs: LANE_TIMEOUT_MS, maxBytes });
+const parseJson = (t: string): unknown => { try { return JSON.parse(t); } catch { return null; } };
 const USV_ABI = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
+const ERC1271_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
+const ERC1271_MAGIC = '0x1626ba7e';
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
 
 export function isShelfHint(v: unknown): v is ShelfHint {
@@ -72,7 +88,6 @@ export function isShelfHint(v: unknown): v is ShelfHint {
 }
 
 export const workIri = (chainId: number, owner: string, entryId: string): string => `urn:ap:work:${chainId}:${owner.toLowerCase()}:${entryId}`;
-const lit = (s: string): string => JSON.stringify(s);
 
 async function sha256Hex(text: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -90,9 +105,10 @@ async function sha256Hex(text: string): Promise<string> {
  */
 async function laneOf(deps: ShelfDeps, records: { cardUri: string | null; a2aEndpoint: string | null }): Promise<{ endpoint: string } | { skipped: string }> {
   if (records.cardUri) {
-    const res = await deps.fetchPublic(records.cardUri, { headers: { accept: 'application/json' } }).catch(() => null);
-    if (!res?.ok) return { skipped: `the owner's card (${records.cardUri}) could not be read` };
-    const card = (await res.json().catch(() => null)) as { supportedInterfaces?: Array<{ url?: string; protocolBinding?: string }>; url?: string } | null;
+    const got = await bounded(deps, records.cardUri, { headers: { accept: 'application/json' } }, OUTBOUND_CARD_MAX_BYTES).catch(() => null);
+    // Named as the public record gives it (path and query); a configured secret is removed at the boundary (fix-up 7).
+    if (!got?.res.ok) return { skipped: `the owner's card (${records.cardUri}) could not be read` };
+    const card = parseJson(got.text) as { supportedInterfaces?: Array<{ url?: string; protocolBinding?: string }>; url?: string } | null;
     const url = card?.supportedInterfaces?.find((i) => i.protocolBinding === 'JSONRPC')?.url ?? card?.url ?? null;
     if (!url || !/^https:\/\//.test(url)) return { skipped: 'the owner\'s card names no https JSON-RPC interface' };
     return { endpoint: url };
@@ -102,19 +118,19 @@ async function laneOf(deps: ShelfDeps, records: { cardUri: string | null; a2aEnd
 }
 
 async function lane(deps: ShelfDeps, endpoint: string, data: Record<string, unknown>): Promise<Record<string, unknown> | null> {
-  const res = await deps.fetchPublic(endpoint, {
+  const got = await bounded(deps, endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json', 'a2a-version': '1.0' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts: [{ data }] } } }),
-  }).catch(() => null);
-  if (!res?.ok) return null;
-  const out = (await res.json().catch(() => null)) as { result?: { parts?: Array<{ data?: Record<string, unknown> }> } } | null;
+  }, LANE_PAGE_BYTES).catch(() => null);
+  if (!got?.res.ok) return null;
+  const out = parseJson(got.text) as { result?: { parts?: Array<{ data?: Record<string, unknown> }> } } | null;
   return out?.result?.parts?.find((p) => p.data && typeof p.data === 'object')?.data ?? null;
 }
 
 /** The whole public text, read page by page (`offset`) so a long work's commitment can be checked. `null` when the lane
  *  will not serve it (not public, not a page, gone) — `unreachable` when the lane itself could not be asked. */
-async function readWhole(deps: ShelfDeps, endpoint: string, entryId: string): Promise<{ file: ShelfFile; text: string } | null | 'unreachable'> {
+async function readWhole(deps: ShelfDeps, endpoint: string, entryId: string): Promise<{ file: ShelfFile; text: string } | null | 'unreachable' | 'oversize'> {
   let text = '';
   let file: ShelfFile | null = null;
   for (let page = 0; page < LANE_PAGE_MAX; page++) {
@@ -125,13 +141,21 @@ async function readWhole(deps: ShelfDeps, endpoint: string, entryId: string): Pr
     // A page is appended only if it is a continuation: a lane that ignores `offset` returns the head again, and
     // concatenating it would hash a text nobody wrote — so the commitment check below fails closed on it.
     text += r.text;
+    if (text.length > SHELF_TEXT_MAX) return 'oversize';
     const chars = typeof r.chars === 'number' ? r.chars : text.length;
     if (r.truncated !== true || text.length >= chars || !r.text) break;
   }
   return file ? { file, text } : null;
 }
 
-/** (b) + (c): the release reproduces from the served content, the text is the committed text, and the owner signed. */
+/** The chain could not be asked (fix-up 3): an outage, not an answer. The release is neither verified nor refused, so
+ *  what is indexed stays and the hint is retried. */
+export class ChainUnreadable extends Error {
+  constructor(readonly causeError: unknown) { super('the chain could not be read'); }
+}
+
+/** (b) + (c): the release reproduces from the served content, the text is the committed text, and the owner signed.
+ *  Returns null when it holds, the reason when it does not; throws `ChainUnreadable` when the chain could not be asked. */
 export async function verifyRelease(deps: Pick<ShelfDeps, 'client' | 'contracts' | 'chainId'>, owner: Address, file: ShelfFile, text: string): Promise<string | null> {
   const rel = file.release;
   if (!rel) return 'never released — public but not published';
@@ -154,22 +178,47 @@ export async function verifyRelease(deps: Pick<ShelfDeps, 'client' | 'contracts'
   if (parseSessionWrappedSignature(rel.signature)) {
     if (!deps.contracts) return 'the release is signed under a session leaf and this indexer names no delegation contracts to verify it';
     const c = deps.contracts;
+    // The verifier turns a failed read into a reason string carrying the library's message (and with it the RPC URL).
+    // Each read is classified here first: an outage is recorded and the verifier only sees a fixed message.
+    let outage: unknown = null;
+    const asked = async <T>(read: () => Promise<T>, onRevert: () => T): Promise<T> => {
+      try { return await read(); }
+      catch (e) {
+        if (isChainAnswer(e)) return onRevert();
+        outage ??= e;
+        throw new Error('chain read failed');
+      }
+    };
     const failed = await verifySessionLeafSignatureAt({
       signer: owner, digest: rel.releaseId as Hex, signature: rel.signature, timestampEnforcer: c.timestampEnforcer, at: Number.isFinite(at) ? at : 0,
-      isRevoked: async (d) => (await deps.client.readContract({ address: c.delegationManager, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [hashDelegation(d, deps.chainId, c.delegationManager)] })) === true,
-      verifyDelegationSig: async (d) => (await deps.client.readContract({ address: c.universalSignatureValidator, abi: USV_ABI, functionName: 'isValidSig', args: [d.delegator, hashDelegation(d, deps.chainId, c.delegationManager), d.signature] })) === true,
+      isRevoked: (d) => asked(async () => (await deps.client.readContract({ address: c.delegationManager, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [hashDelegation(d, deps.chainId, c.delegationManager)] })) === true, () => { throw new Error('isRevoked reverted'); }),
+      verifyDelegationSig: (d) => asked(async () => (await deps.client.readContract({ address: c.universalSignatureValidator, abi: USV_ABI, functionName: 'isValidSig', args: [d.delegator, hashDelegation(d, deps.chainId, c.delegationManager), d.signature] })) === true, () => false),
     });
+    if (outage) throw new ChainUnreadable(outage);
     return failed;
   }
-  const ok = await deps.client.verifyMessage({ address: owner, message: { raw: rel.releaseId as Hex }, signature: rel.signature as Hex }).catch(() => false);
-  return ok ? null : 'the owner Smart Agent does not accept the release signature (ERC-1271)';
+  let ok: boolean;
+  try { ok = await deps.client.verifyMessage({ address: owner, message: { raw: rel.releaseId as Hex }, signature: rel.signature as Hex }); }
+  catch (e) { if (!isChainAnswer(e)) throw new ChainUnreadable(e); ok = false; }
+  if (ok) return null;
+  // viem's verifyMessage answers `false` for a transport failure as well as for a refusal (it folds every call error
+  // into "not valid"), so a `false` withdraws only once the owner itself has refused the signature. This read can never
+  // make a release valid: an owner that now accepts it means the first answer was not one — retried, not projected.
+  try {
+    const magic = await deps.client.readContract({ address: owner, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [hashMessage({ raw: rel.releaseId as Hex }), rel.signature as Hex] });
+    if (typeof magic === 'string' && magic.toLowerCase() === ERC1271_MAGIC) throw new ChainUnreadable(new Error('the signature check could not be completed'));
+  } catch (e) {
+    if (e instanceof ChainUnreadable) throw e;
+    if (!isChainAnswer(e)) throw new ChainUnreadable(e);
+  }
+  return 'the owner Smart Agent does not accept the release signature (ERC-1271)';
 }
 
 async function withdraw(deps: ShelfDeps, hint: ShelfHint, reason: string): Promise<ShelfOutcome> {
   const key = `shelf:${hint.owner.toLowerCase()}:${hint.entryId}`;
   const prev = await deps.previousIds(key);
   if (prev.length) await deps.vectors.deleteByIds(prev);
-  await deps.sparqlUpdate(`DELETE WHERE { GRAPH <${SHELF_GRAPH}> { <${workIri(deps.chainId, hint.owner, hint.entryId)}> ?p ?o } }`);
+  await deps.sparqlUpdate(`DELETE WHERE { GRAPH ${iri(SHELF_GRAPH)} { ${iri(workIri(deps.chainId, hint.owner, hint.entryId))} ?p ?o } }`);
   await deps.rememberIds(key, []);
   return { status: 'withdrawn', owner: hint.owner, entryId: hint.entryId, reason, removed: prev.length };
 }
@@ -186,10 +235,18 @@ export async function projectShelfEntry(deps: ShelfDeps, hint: ShelfHint): Promi
   const read = await readWhole(deps, endpoint, hint.entryId);
   // CRAWL FAILURE ≠ WITHDRAWN (ADR-0013, the offerings rule): an unreachable lane leaves what is indexed in place.
   if (read === 'unreachable') return { status: 'skipped', owner: hint.owner, entryId: hint.entryId, reason: 'the owner\'s public lane could not be reached' };
+  if (read === 'oversize') return { status: 'skipped', owner: hint.owner, entryId: hint.entryId, reason: `the work is longer than the ${SHELF_TEXT_MAX} characters indexed` };
   if (!read) return withdraw(deps, hint, 'not on the owner\'s public shelf');
   if (read.file.isFolder || !PAGE_KINDS.has(read.file.kind)) return withdraw(deps, hint, `a ${read.file.isFolder ? 'folder' : read.file.kind} is not projected as a passage`);
-  const failed = await verifyRelease(deps, owner, read.file, read.text);
-  if (failed) return withdraw(deps, hint, failed);
+  // A verification that could not be MADE is "could not look" (fix-up 3): skipped and retried, nothing withdrawn. Every
+  // reason leaves through `publicError` — the chain gateway's URL carries its token (fix-up 3).
+  let failed: string | null;
+  try { failed = await verifyRelease(deps, owner, read.file, read.text); }
+  catch (e) {
+    if (!(e instanceof ChainUnreadable)) throw e;
+    return { status: 'skipped', owner: hint.owner, entryId: hint.entryId, reason: `the chain could not be reached to verify the release (${publicError(e.causeError, deps.secretUrls)})` };
+  }
+  if (failed) return withdraw(deps, hint, publicError(failed, deps.secretUrls));
 
   const rel = read.file.release!;
   const observedAt = (deps.now?.() ?? new Date()).toISOString();
@@ -202,8 +259,8 @@ export async function projectShelfEntry(deps: ShelfDeps, hint: ShelfHint): Promi
   if (stale.length) await deps.vectors.deleteByIds(stale);
   const work = workIri(deps.chainId, owner, hint.entryId);
   await deps.sparqlUpdate([
-    `DELETE WHERE { GRAPH <${SHELF_GRAPH}> { <${work}> ?p ?o } }`,
-    `INSERT DATA { GRAPH <${SHELF_GRAPH}> {\n<${work}> a <${W.PublishedWork}> ;\n  <${W.publisher}> ${lit(owner.toLowerCase())} ;\n  <${W.title}> ${lit(read.file.name)} ;\n  <${W.releaseId}> ${lit(rel.releaseId)} ;\n  <${W.contentCommitment}> ${lit(read.file.commitment!)} ;\n  <${W.sourceEndpoint}> ${lit(endpoint)} ;\n  <${W.observedAt}> ${lit(observedAt)}${ids.map((id) => ` ;\n  <${W.vectorId}> ${lit(id)}`).join('')} .\n} }`,
+    `DELETE WHERE { GRAPH ${iri(SHELF_GRAPH)} { ${iri(work)} ?p ?o } }`,
+    `INSERT DATA { GRAPH ${iri(SHELF_GRAPH)} {\n${iri(work)} a ${iri(W.PublishedWork)} ;\n  ${iri(W.publisher)} ${lit(owner.toLowerCase())} ;\n  ${iri(W.title)} ${lit(read.file.name)} ;\n  ${iri(W.releaseId)} ${lit(rel.releaseId)} ;\n  ${iri(W.contentCommitment)} ${lit(read.file.commitment!)} ;\n  ${iri(W.sourceEndpoint)} ${lit(endpoint)} ;\n  ${iri(W.observedAt)} ${lit(observedAt)}${ids.map((id) => ` ;\n  ${iri(W.vectorId)} ${lit(id)}`).join('')} .\n} }`,
   ].join(';\n'));
   await deps.rememberIds(key, ids);
   return { status: 'projected', owner: hint.owner, entryId: hint.entryId, releaseId: rel.releaseId, passages: ids.length };

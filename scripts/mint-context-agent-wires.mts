@@ -25,6 +25,9 @@ import { createPublicClient, http, toHex, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { CONTRACTS as contracts } from '@agenticprimitives/contracts/deployments/faithchain';
+import { redactScript, addRedactionConfig, envFilePairs, clip } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const HOME = process.env.HOME_ORIGIN ?? 'https://www.faithnet.me';
 const CUSTODIAN = process.env.CUSTODIAN_HANDLE ?? 'demo-admin';
@@ -34,8 +37,10 @@ const DAYS = Number(process.argv[2] ?? 365);
 /** The one record family the town writes (spec 436 §5.5 T2); `pulse.day:` is `apinf:TownPulse` in Ring 0. */
 const RESOURCES = ['vault:pulse.day:*'];
 
-const j = async (r: Response): Promise<Record<string, unknown>> => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: t.slice(0, 220) }; } };
-const envLines = readFileSync(ENV, 'utf8').split('\n');
+const j = async (r: Response): Promise<Record<string, unknown>> => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: clip(t, 220) }; } };
+const envText = readFileSync(ENV, 'utf8');
+addRedactionConfig(envFilePairs(envText));
+const envLines = envText.split('\n');
 const envOf = (k: string): string => (envLines.find((l) => l.startsWith(`${k}=`)) ?? '').slice(k.length + 1).replace(/^'|'$/g, '');
 
 const agentsRaw = process.env.CONTEXT_AGENTS ?? readFileSync('apps/town-agent/wrangler.toml', 'utf8').split('\n').find((l) => l.startsWith('CONTEXT_AGENTS = '))?.slice(17).replace(/^"|"$/g, '').replace(/\\"/g, '"') ?? '';
@@ -66,15 +71,16 @@ async function saOf(name: string): Promise<Address> {
 }
 
 const me = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: CUSTODIAN, client_id: 'demo-web' }) }));
-if (!me.homeSession) throw new Error(`demo-signin ${CUSTODIAN}: ${JSON.stringify(me).slice(0, 180)}`);
+if (!me.homeSession) throw new Error(`demo-signin ${CUSTODIAN}: ${clip(JSON.stringify(me), 180)}`);
 const sign = async (digest: Hex): Promise<Hex> => {
   const b = await j(await fetch(`${HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${me.homeSession as string}` }, body: JSON.stringify({ digest }) }));
-  if (!b.signature) throw new Error(`persona-sign: ${JSON.stringify(b).slice(0, 180)}`);
+  if (!b.signature) throw new Error(`persona-sign: ${clip(JSON.stringify(b), 180)}`);
   return b.signature as Hex;
 };
 
 // The town's signer key: kept if one is already set, so a re-mint does not strand the deployed Worker.
 const signerKey = (envOf('TOWN_SIGNER_KEY') || generatePrivateKey()) as Hex;
+addRedactionConfig({ TOWN_SIGNER_KEY: signerKey });
 const signer = privateKeyToAccount(signerKey);
 const validUntil = Math.floor(Date.now() / 1000) + DAYS * 86_400;
 const saltOf = (): bigint => { let s = 0n; for (const b of crypto.getRandomValues(new Uint8Array(16))) s = (s << 8n) | BigInt(b); return s; };

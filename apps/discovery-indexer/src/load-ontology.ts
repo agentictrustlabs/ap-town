@@ -8,6 +8,10 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { ARTIFACTS, artifactPath } from '@agenticprimitives/ontology/artifacts';
+import { redactUrl } from './errors.js';
+import { redactScript } from '@ap-town/redact';
+// Everything this process prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 // Load .env (gitignored) so `pnpm load-ontology` picks up GRAPHDB creds; shell env always wins.
 if (existsSync('.env')) {
@@ -35,7 +39,7 @@ function graphEndpoint(): string {
 async function main() {
   const files = [...ARTIFACTS.tbox, ...ARTIFACTS.cbox, ...ARTIFACTS.mappings];
   const endpoint = graphEndpoint();
-  console.log(`[load-ontology] ${files.length} ontology files (@agenticprimitives/ontology) → ${endpoint}`);
+  console.log(`[load-ontology] ${files.length} ontology files (@agenticprimitives/ontology) → ${redactUrl(endpoint)}`);
   let i = 0;
   for (const rel of files) {
     const body = readFileSync(artifactPath(rel), 'utf8');

@@ -14,12 +14,24 @@
  */
 import { createPublicClient, http, type Address } from 'viem';
 import { DiscoveryIndexer, type IndexerConfig } from '../src/indexer.js';
-import { SparqlGraphStore } from '../src/store.js';
+import { SparqlGraphStore, repositoryEndpoint } from '../src/store.js';
+import { publicError, redactUrl } from '../src/errors.js';
+import { redactScript } from '@ap-town/redact';
+// Everything this process prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const env = process.env;
+// Nothing this script prints carries a configured URL whole: the RPC URLs hold the chain gateway's token and GraphDB's
+// may hold credentials (fix-up 4). URLs are printed by origin, failures through `publicError`.
+const SECRET_URLS = [env.RPC_URL, env.LOGS_RPC_URL, env.GRAPHDB_URL];
+
+async function main(): Promise<void> {
 const statements = env.GRAPHDB_URL!;
 if (!statements) throw new Error('GRAPHDB_URL required');
-const queryUrl = statements.replace(/\/statements$/, '');
+// The KB is listed (and the custody replacement read back) at GRAPHDB_QUERY_URL when one is declared. Otherwise the
+// configured URL is the one endpoint for both, as this script always read it: the repository beside a `…/statements`
+// update URL, or the URL itself (a SPARQL protocol endpoint such as `…/sparql` that answers queries and updates).
+const queryUrl = env.GRAPHDB_QUERY_URL || repositoryEndpoint(statements) || statements;
 const auth = env.GRAPHDB_USER ? 'Basic ' + Buffer.from(`${env.GRAPHDB_USER}:${env.GRAPHDB_PASSWORD ?? ''}`).toString('base64') : undefined;
 
 const cfg: IndexerConfig = {
@@ -42,22 +54,40 @@ const res = await fetch(queryUrl, { method: 'POST', headers: { 'content-type': '
   body: 'PREFIX ap: <https://agenticprimitives.dev/ns/core#> SELECT DISTINCT ?sa WHERE { ?a ap:smartAgent ?sa }' });
 if (!res.ok) throw new Error(`KB query ${res.status}`);
 const sas = ((await res.json()) as { results: { bindings: { sa: { value: string } }[] } }).results.bindings.map((b) => b.sa.value as Address);
-console.log(`[rebuild-custody] ${sas.length} agents in the KB · rpc ${cfg.rpcUrl}`);
+console.log(`[rebuild-custody] ${sas.length} agents in the KB · rpc ${redactUrl(cfg.rpcUrl, { path: false })}`);
 
-const store = new SparqlGraphStore(statements, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD });
+const store = new SparqlGraphStore(statements, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD }, queryUrl);
 const indexer = new DiscoveryIndexer(cfg, store);
 const latest = await createPublicClient({ transport: http(cfg.rpcUrl) }).getBlockNumber();
 const t0 = Date.now();
 const tokens = (await (indexer as unknown as { scanCustody(l: bigint, a: Address[]): Promise<string[]> }).scanCustody(latest, sas)) as string[];
 const complete = (indexer as unknown as { lastCustodyScanComplete: boolean }).lastCustodyScanComplete;
 console.log(`[rebuild-custody] ${tokens.length} tokens · complete=${complete} · ${Date.now() - t0} ms`);
-// ALLOW_PARTIAL=1: write an incomplete scan anyway — only sensible when the graph is currently EMPTY or worse
-// than this result (a partial custody graph beats a blank one); the warning above says what is missing.
-if ((!complete || (sas.length > 0 && tokens.length === 0)) && env.ALLOW_PARTIAL !== '1') {
-  console.error('[rebuild-custody] scan incomplete — NOT writing (existing graph preserved). Use an archive-capable RPC, or ALLOW_PARTIAL=1 when the graph is empty.');
-  process.exit(2);
+// An incomplete scan never REPLACES the graph (rule 1, audit R9): replacing would delete the members it did not read.
+// ALLOW_PARTIAL=1 ADDS what it read instead (an empty or blanked graph gains them; nothing indexed is removed), and the
+// next complete scan makes the replacement.
+if (!complete || (sas.length > 0 && tokens.length === 0)) {
+  if (env.ALLOW_PARTIAL !== '1') {
+    console.error('[rebuild-custody] scan incomplete — NOT writing (existing graph preserved). Use an archive-capable RPC, or ALLOW_PARTIAL=1 to ADD what was read.');
+    process.exit(2);
+  }
+  console.warn('[rebuild-custody] ALLOW_PARTIAL=1 — ADDING the tokens of an incomplete scan; nothing is removed. Re-run without it once the RPC cooperates.');
+  await store.addCustodyTokens(tokens);
+  await store.flush();
+  console.log(`[rebuild-custody] ${tokens.length} tokens added (custody graph not replaced)`);
+  return;
 }
-if (!complete) console.warn('[rebuild-custody] ALLOW_PARTIAL=1 — writing an INCOMPLETE custody graph; re-run without it once the RPC cooperates.');
-await store.setCustodyTokens(tokens);
+await store.setCustodyTokens(tokens, latest);
 await store.flush();
+if (store.custodyNotReplaced) {
+  console.error(`[rebuild-custody] ${store.custodyNotReplaced}`);
+  process.exitCode = 1;
+  return;
+}
 console.log('[rebuild-custody] custody graph replaced');
+}
+
+export const done = main().catch((e) => {
+  console.error('[rebuild-custody] failed:', publicError(e, SECRET_URLS));
+  process.exitCode = 1;
+});

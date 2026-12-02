@@ -13,9 +13,13 @@
 // nothing in this file may ever be cited as the reason something was disclosed (spec 357 §4).
 import { Parser } from 'sparqljs';
 
+/** The most solutions any caller-written SELECT / CONSTRUCT / DESCRIBE may return (audit P9-8): enforced here
+ *  on the parsed query, so a caller's own `LIMIT 1000000000` is lowered to it rather than honoured. */
+export const KB_RESULT_CAP = 2000;
+
 export type KbQueryForm = 'SELECT' | 'ASK' | 'CONSTRUCT' | 'DESCRIBE';
 
-export interface KbQueryOk { ok: true; form: KbQueryForm; hasLimit: boolean }
+export interface KbQueryOk { ok: true; form: KbQueryForm; hasLimit: boolean; /** The query to RUN: the caller's, with its LIMIT set to at most `KB_RESULT_CAP` (absent ⇒ the cap). */ bounded: string }
 export interface KbQueryRefused { ok: false; refusal: string }
 export type KbQueryDecision = KbQueryOk | KbQueryRefused;
 
@@ -62,7 +66,7 @@ export function decideKbQuery(query: string, allow: readonly KbQueryForm[]): KbQ
 
   let parsed: Record<string, unknown>;
   try {
-    parsed = new Parser().parse(q) as unknown as Record<string, unknown>;
+    parsed = parse(q);
   } catch (e) {
     // Refused, not repaired. A validator that fixes a query has silently answered a different one.
     return { ok: false, refusal: `not a valid SPARQL query: ${(e as Error).message.split('\n')[0]}` };
@@ -101,5 +105,79 @@ export function decideKbQuery(query: string, allow: readonly KbQueryForm[]): KbQ
     return { ok: false, refusal: 'FROM / FROM NAMED are not allowed here' };
   }
 
-  return { ok: true, form, hasLimit: typeof parsed.limit === 'number' };
+  const hasLimit = typeof parsed.limit === 'number';
+  if (form === 'ASK' || (hasLimit && (parsed.limit as number) <= KB_RESULT_CAP)) return { ok: true, form, hasLimit, bounded: q };
+  const bounded = withCappedLimit(q, hasLimit);
+  // The query that runs must be the caller's apart from its LIMIT (audit P9-8): re-parsed and compared whole. A
+  // rewrite that cannot be shown equal is refused, never run as something the caller did not write.
+  const want = canonical({ ...parsed, limit: KB_RESULT_CAP });
+  let got = '';
+  try { if (bounded !== null) got = canonical(parse(bounded)); } catch { got = ''; }
+  if (got !== want) return { ok: false, refusal: `this query could not be bounded to LIMIT ${KB_RESULT_CAP}; add LIMIT ${KB_RESULT_CAP} (or lower) yourself` };
+  return { ok: true, form, hasLimit, bounded: bounded as string };
+}
+
+/** sparqljs numbers anonymous blank nodes from a module-wide counter; it is reset so that the same text always
+ *  parses to the same tree (the bounded query is compared with the caller's). */
+function parse(q: string): Record<string, unknown> {
+  const parser = new Parser() as InstanceType<typeof Parser> & { _resetBlanks?: () => void };
+  parser._resetBlanks?.();
+  return parser.parse(q) as unknown as Record<string, unknown>;
+}
+
+/** A syntax tree as text with object keys sorted, so two trees compare by content rather than key order. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+    : v));
+}
+
+/** One token of the caller's text as sparqljs's OWN lexer reads it: the terminal name and its source range. */
+interface Token { name: string; start: number; end: number }
+
+/** The caller's text as the parser's lexer tokenises it — the same grammar for comments (ended by LF or CR), strings,
+ *  IRIs and escaped local names that decided the query parses. Nothing here re-implements that grammar. */
+function tokens(q: string): Token[] | null {
+  const parser = new Parser() as unknown as { lexer: Record<string, unknown> & { options: Record<string, unknown> }; terminals_: Record<number, string> };
+  const lexer = Object.create(parser.lexer) as { options: Record<string, unknown>; setInput(i: string, yy: object): void; lex(): number | string; yylloc: { range: [number, number] } };
+  lexer.options = { ...parser.lexer.options, ranges: true };
+  const out: Token[] = [];
+  try {
+    lexer.setInput(q, {});
+    for (let guard = 0; guard <= q.length + 1; guard += 1) {
+      const t = lexer.lex();
+      const name = typeof t === 'number' ? parser.terminals_[t] ?? String(t) : t;
+      if (name === 'EOF') return out;
+      out.push({ name, start: lexer.yylloc.range[0], end: lexer.yylloc.range[1] });
+    }
+  } catch { return null; }
+  return null;
+}
+
+/**
+ * The caller's text with its top-level LIMIT set to the cap: the number replaced when there is one, otherwise
+ * `LIMIT <cap>` placed before a trailing VALUES block or at the end. The top level is brace depth 0 in the parser's
+ * own token stream — a subquery's LIMIT is inside braces. The text is edited, not re-generated: sparqljs's generator
+ * does not round-trip every query its parser accepts (two HAVING conditions come back as one bracket the parser
+ * refuses). Returns null when no edit point is found; the caller re-parses and compares either way.
+ */
+function withCappedLimit(q: string, hasLimit: boolean): string | null {
+  const all = tokens(q);
+  if (!all) return null;
+  const top: Token[] = [];
+  let depth = 0;
+  for (const t of all) {
+    if (t.name === '{') { depth += 1; continue; }
+    if (t.name === '}') { depth -= 1; continue; }
+    if (depth === 0) top.push(t);
+  }
+  if (hasLimit) {
+    const at = top.findIndex((t) => t.name === 'LIMIT');
+    const n = top[at + 1];
+    if (at < 0 || !n || n.name !== 'INTEGER') return null;
+    return q.slice(0, n.start) + String(KB_RESULT_CAP) + q.slice(n.end);
+  }
+  const values = top.find((t) => t.name === 'VALUES');
+  if (values) return `${q.slice(0, values.start)}LIMIT ${KB_RESULT_CAP} ${q.slice(values.start)}`;
+  return `${q}\nLIMIT ${KB_RESULT_CAP}`;
 }

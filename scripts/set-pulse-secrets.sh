@@ -23,7 +23,7 @@ cd "$(dirname "$0")/.."
 ENV_NAME="${1:-faithnet}"
 [ -f .env.ops.local ] || { echo "no .env.ops.local — create it (0600) with the names above"; exit 1; }
 set -a; . ./.env.ops.local; set +a
-put() { local cfg="$1"; local name="$2"; local why="$3"; local val="${!name:-}"; if [ -z "$val" ]; then echo "  skip  $name (unset — $why)"; return; fi; printf '%s' "$val" | npx -y wrangler secret put "$name" --env "$ENV_NAME" -c "$cfg" >/dev/null && echo "  set   $name"; }
+put() { local cfg="$1"; local name="$2"; local why="$3"; local val="${!name:-}"; if [ -z "$val" ]; then echo "  skip  $name (unset — $why)"; return; fi; printf '%s' "$val" | pnpm --dir "$(dirname "$cfg")" exec wrangler secret put "$name" --env "$ENV_NAME" -c "$(basename "$cfg")" >/dev/null && echo "  set   $name"; }
 echo "town-mcp secrets (env $ENV_NAME) — the only Worker that reaches a provider:"
 for n in TOWN_OPS_TOKEN CLOUDFLARE_ACCOUNTS VERCEL_TOKEN AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_SUBSCRIPTION_ID GRAPHDB_MONITOR_TOKEN; do put apps/town-mcp/wrangler.toml "$n" "the Pulse shows this source as not configured"; done
 # The town agent writes the day's rollup into the context agents' vaults AS those agents (spec 436 §5.5 T2).

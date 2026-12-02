@@ -109,7 +109,7 @@ The rules every town's naming service enforces ([spec 430](specs/430-the-towns-n
 ## Commands
 
 ```
-pnpm install
+pnpm install --frozen-lockfile
 pnpm check            # typecheck · tests · the town checks · ap doctor · public links
 pnpm gen:town         # write what towns/*/town.yaml decides into the apps (lanes, crawl roots, agent names)
 pnpm probe:town       # every listed service's health, now

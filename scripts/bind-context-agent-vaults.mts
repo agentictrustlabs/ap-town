@@ -21,12 +21,17 @@ import { createPublicClient, http, keccak256, toBytes, type Address, type Hex } 
 import { privateKeyToAccount } from 'viem/accounts';
 import { readFileSync } from 'node:fs';
 import { CONTRACTS as contracts } from '@agenticprimitives/contracts/deployments/faithchain';
+import { redactScript, addRedactionConfig, envFilePairs, clip } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const MCP = process.env.VAULT_URL ?? 'https://mcp.faithnet.io';
 const PERSONA = process.env.CUSTODIAN_PERSONA ?? `${process.env.HOME}/skills/.personas/demo-admin.json`;
-const envLines = readFileSync('.env.ops.local', 'utf8').split('\n');
+const envText = readFileSync('.env.ops.local', 'utf8');
+addRedactionConfig(envFilePairs(envText));
+const envLines = envText.split('\n');
 const envOf = (k: string): string => (envLines.find((l) => l.startsWith(`${k}=`)) ?? '').slice(k.length + 1).replace(/^'|'$/g, '');
-const j = async (r: Response): Promise<Record<string, unknown>> => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: t.slice(0, 200) }; } };
+const j = async (r: Response): Promise<Record<string, unknown>> => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: clip(t, 200) }; } };
 
 const cfgRaw = readFileSync('apps/town-agent/wrangler.toml', 'utf8').split('\n').find((l) => l.startsWith('CONTEXT_AGENTS = '))?.slice(17).replace(/^"|"$/g, '').replace(/\\"/g, '"') ?? '{}';
 const cfg = JSON.parse(cfgRaw) as { town?: string; estates?: Record<string, string> };
@@ -34,7 +39,9 @@ const names = [...(cfg.town ? [cfg.town] : []), ...Object.values(cfg.estates ?? 
 if (!names.length) throw new Error('CONTEXT_AGENTS names no agent');
 
 const pub = createPublicClient({ transport: http(`https://rpc.faithnet.io?k=${envOf('CHAIN_APP_TOKEN_CHARTER')}`) });
-const custodian = privateKeyToAccount(JSON.parse(readFileSync(PERSONA, 'utf8')).eoaPrivateKey as Hex);
+const custodianKey = JSON.parse(readFileSync(PERSONA, 'utf8')).eoaPrivateKey as Hex;
+addRedactionConfig({ CUSTODIAN_PRIVATE_KEY: custodianKey });
+const custodian = privateKeyToAccount(custodianKey);
 // EIP-191 over the digest — the rail a wallet signs on, and the one the agent's ERC-1271 accepts from a custodian.
 const sign = (digest: Hex): Promise<Hex> => custodian.signMessage({ message: { raw: digest } });
 
@@ -56,7 +63,7 @@ for (const name of names) {
   const issuedAt = Math.floor(Date.now() / 1000);
   const challenge = keccak256(toBytes(['demo-mcp:vault-key-provision:v1', sa, String(issuedAt)].join('\n')));
   const prov = (await j(await fetch(`${MCP}/custody/vault-key/provision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ owner: sa, issuedAt, proof: await sign(challenge) }) }))) as { ok?: boolean; kmsKeyRef?: string; error_description?: string; detail?: string };
-  if (!prov.ok || !prov.kmsKeyRef) { console.log(`  ${name} — provision refused: ${prov.error_description ?? prov.detail ?? JSON.stringify(prov).slice(0, 140)}`); continue; }
+  if (!prov.ok || !prov.kmsKeyRef) { console.log(`  ${name} — provision refused: ${prov.error_description ?? prov.detail ?? clip(JSON.stringify(prov), 140)}`); continue; }
 
   // No placeholder delegate (spec 445: a delegate of `0x…01` is refused). The vault key to bind is the SERVER's, named by
   // `server-info`; a server that names none has nothing to be bound to, and that is said, not papered over.
@@ -77,5 +84,5 @@ for (const name of names) {
   };
   d.signature = await sign(hashDelegation(d, contracts.chainId, contracts.delegationManager as Address));
   const bind = (await j(await fetch(`${MCP}/custody/vault-key/bind`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ owner: sa, ...params, expiresAt: new Date(validUntil * 1000).toISOString(), authorization: { ...d, salt: d.salt.toString() } }) }))) as { ok?: boolean; reason?: string; error?: string };
-  console.log(`  ${name} ${sa} — ${bind.ok ? 'VAULT ACTIVATED' : `bind refused: ${bind.reason ?? bind.error ?? JSON.stringify(bind).slice(0, 140)}`}`);
+  console.log(`  ${name} ${sa} — ${bind.ok ? 'VAULT ACTIVATED' : `bind refused: ${bind.reason ?? bind.error ?? clip(JSON.stringify(bind), 140)}`}`);
 }

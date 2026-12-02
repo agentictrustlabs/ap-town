@@ -126,3 +126,23 @@ describe('spec 387 — the AP gateway', () => {
     expect(sent.params.message.parts.find((p) => p.data)?.data).toEqual({ id: 'pauls-transformation-in-christ' });
   });
 });
+
+describe('inspection names the card and endpoint as the public record gives them (fix-up 7, regression R7-6)', () => {
+  // At 392d304 `inspect_agent` returned the selected agent's card URL with its routing parameter (`?agent=alice`) and the
+  // trace named the endpoint with `?tenant=alice`; fix-up 5 cut every query string, which changed public data. A
+  // configured secret is removed at the Worker boundary by the one exact-match rule (packages/town-redact), not here.
+  it('a card URL and endpoint with routing parameters keep them, in the result and in the trace', async () => {
+    const { mintHandle: mint } = await import('../src/gateway/handle.js');
+    const { vi } = await import('vitest');
+    const cardUrl = 'https://cards.example/x/agent-card.json?agent=alice';
+    const endpoint = 'https://edge.example/api/a2a?tenant=alice';
+    const card = { ...CARD, supportedInterfaces: [{ url: endpoint, protocolBinding: 'JSONRPC', protocolVersion: '1.0' }] };
+    const target = await mint(SECRET, { anchor: TARGET, name: 'x', cardUrl, endpoint, cardDigest: '0x1', registry: 'r' });
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const out = await inspectAgent(env, { target }, (async () => new Response(JSON.stringify(card), { headers: { 'content-type': 'application/json' } })) as typeof fetch) as { handle: { card: string }; trace: { hops: Array<{ request: { cardUrl: string }; response: { endpoint: string } }> } };
+    spy.mockRestore();
+    expect(out.handle.card).toBe(cardUrl);
+    expect(out.trace.hops[0]?.request.cardUrl).toBe(cardUrl);
+    expect(out.trace.hops[0]?.response.endpoint).toBe(endpoint);
+  });
+});

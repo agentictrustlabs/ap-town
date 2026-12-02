@@ -7,11 +7,13 @@ import { isAddress } from 'viem';
 import type { Address, ApiError } from '../src/api-types';
 import { PENDING_KEY, SESSION_KEY, SIGNED_OUT_KEY } from '../src/session-keys';
 import { chainFor } from './chain';
+import { publicError } from './errors';
 import { peerBindingName, peersOf, type PeerFetcher } from './peers';
 import {
   addressView, coinsView, displayManyView, displayView, estatesOf, nameView, nameViewLocal, rootPage, rootPageLocal, searchView, searchViewLocal,
   townView, townViewLocal, namesLike, namesLikeLocal, type Ctx,
 } from './views';
+import { withRedaction } from '@ap-town/redact';
 
 interface Env {
   TOWN: string;
@@ -107,7 +109,7 @@ async function api(url: URL, env: Env): Promise<Response> {
     // A name mid-ceremony (claimed, not yet presented) has met readers that throw on empty answers; say what failed,
     // as JSON, rather than let the platform's error page stand in — the page retries a fresh read.
     try { return json(await (local ? nameViewLocal : nameView)(ctx, m[1]!), 200, 20); }
-    catch (e) { console.error('nameView', m[1], e instanceof Error ? e.stack ?? e.message : String(e)); return fail(502, 'read_failed', `The chain read failed: ${clean(e)}`); }
+    catch (e) { console.error('nameView', m[1], publicError(e, env)); return fail(502, 'read_failed', `The chain read failed: ${publicError(e, env)}`); }
   }
   m = path.match(/^\/address\/(0x[0-9a-fA-F]{40})$/);
   if (m) return json(await addressView(ctx, m[1] as Address), 200, 20);
@@ -130,14 +132,8 @@ async function api(url: URL, env: Env): Promise<Response> {
   return fail(404, 'not_found');
 }
 
-/** An upstream failure, said in one line. A gateway that fails serves an HTML page, and the client puts that
- *  page's text in the error message — which the app then rendered where a name's price should be. */
-function clean(e: unknown): string {
-  const raw = e instanceof Error ? e.message : String(e);
-  return raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
-}
-
-export default {
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction({
   async fetch(req: Request, env: Env, exec: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     // A Home's sign-out passes through here, ahead of the app, so the page runs before anything restores a session.
@@ -158,8 +154,8 @@ export default {
     }
     let res: Response;
     try { res = await api(url, env); }
-    catch (e) { return fail(502, 'chain_read_failed', clean(e)); }
+    catch (e) { return fail(502, 'chain_read_failed', publicError(e, env)); }
     if (res.status === 200 && res.headers.get('cache-control')?.startsWith('public')) exec.waitUntil(cache.put(key, res.clone()));
     return res;
   },
-};
+});

@@ -8,12 +8,17 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { kbSchema } from './kb-schema.js';
 import { retrievePassages } from './retrieve.js';
-import { searchAgents, searchAgentsPage, lookupAgents, getAgent, getOfferings, getTrustFabric, listNames, listAgentsByContext, describeTerm, listShapes, checkCustody, runKbQuery, runKbConstruct, getFacets, SEARCH_MAX_LIMIT, type Env } from './graphdb.js';
+import { searchAgents, searchAgentsPage, lookupAgents, getAgent, getOfferings, getTrustFabric, listNames, listAgentsByContext, describeTerm, listShapes, checkCustody, runKbQuery, runKbConstruct, getFacets, SEARCH_MAX_LIMIT, InputBoundError, type Env } from './graphdb.js';
+import { withRedaction } from '@ap-town/redact';
 
 const app = new Hono<{ Bindings: Env }>();
 app.use('*', cors());
 
-app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-mcp', kb: c.env.GRAPHDB_QUERY_URL }));
+// The configured KB URL is named by scheme and host only: its path, userinfo and query string can each hold a key.
+app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-mcp', kb: shownOrigin(c.env.GRAPHDB_QUERY_URL) }));
+function shownOrigin(raw: string | undefined): string | null {
+  try { const u = new URL(String(raw ?? '')); return `${u.protocol}//${u.host}`; } catch { return null; }
+}
 
 // Read-only SPARQL passthrough for the admin KB browser (T-box / C-box / A-box navigation). The KB is
 // world-readable (ADR-0040); update verbs are rejected + SELECTs capped in runKbQuery. CORS is open (above).
@@ -28,7 +33,8 @@ app.post('/kb/query', async (c) => {
 // HAVE DATA, with the T-box's own labels and comments, plus worked question→query examples.
 //
 // Read-only and public, like everything else here: it describes a world-readable graph (ADR-0040). Custody
-// vocabulary is excluded — see `kb-schema.ts`. `?fresh=1` skips the isolate cache.
+// vocabulary is excluded — see `kb-schema.ts`. `?fresh=1` rebuilds a schema older than a minute, never more often per
+// isolate (P9-8); the answer states its bound (`maxAgeSeconds`).
 app.get('/kb/schema', async (c) => {
   try { return c.json({ ok: true, ...(await kbSchema(c.env, { fresh: c.req.query('fresh') === '1' })) }); }
   catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
@@ -74,6 +80,13 @@ app.get('/search', async (c) => {
   } catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
 });
 
+/** A request's list as sent: every entry a string, or `'malformed'`. An entry is never dropped, so the
+ *  per-call bound is applied to what the caller asked for — not to what survived a filter (audit P9-8). */
+function stringList(v: unknown): string[] | 'malformed' {
+  if (!Array.isArray(v)) return [];
+  return v.every((x) => typeof x === 'string') ? (v as string[]) : 'malformed';
+}
+
 // EXACT bounded read of a known candidate set — the ENRICHMENT path. The caller passes the Smart Agents it
 // already holds; the filter runs server-side, so the answer is complete by construction and its cost scales
 // with the candidate count rather than with the size of the knowledge base. Never truncated: a missing SA
@@ -81,12 +94,13 @@ app.get('/search', async (c) => {
 // POST (not GET) because a roster of SAs overflows a query string.
 app.post('/lookup', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { agents?: unknown };
-  const agents = Array.isArray(body.agents) ? body.agents.filter((x): x is string => typeof x === 'string') : [];
+  const agents = stringList(body.agents);
+  if (agents === 'malformed') return c.json({ ok: false, error: 'every entry of agents[] must be a string' }, 400);
   if (!agents.length) return c.json({ ok: false, error: 'agents[] required' }, 400);
   try {
     const results = await lookupAgents(c.env, agents);
     return c.json({ ok: true, requested: agents.length, returned: results.length, truncated: false, results });
-  } catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
+  } catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, e instanceof InputBoundError ? 400 : 502); }
 });
 
 // Every named agent, most-recently-registered first (apnam:registeredAt off AgentNameRegistry storage).
@@ -144,11 +158,12 @@ app.get('/trust', async (c) => {
 // the on-chain identifier the viewer presents for THEMSELVES; we never store the request.
 app.post('/custody', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { subjectAgents?: unknown; credential?: unknown };
-  const sas = Array.isArray(body.subjectAgents) ? body.subjectAgents.filter((x): x is string => typeof x === 'string') : [];
+  const sas = stringList(body.subjectAgents);
+  if (sas === 'malformed') return c.json({ ok: false, error: 'every entry of subjectAgents[] must be a string' }, 400);
   const credential = typeof body.credential === 'string' ? body.credential : '';
   if (!credential || !sas.length) return c.json({ ok: false, error: 'subjectAgents[] and credential required' }, 400);
   try { return c.json({ ok: true, results: await checkCustody(c.env, sas, credential) }); }
-  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
+  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, e instanceof InputBoundError ? 400 : 502); }
 });
 
 // Ontology-aware: the KB carries the agentic-trust ontology (T-box + C-box SHACL), so the MCP can define
@@ -258,10 +273,11 @@ app.post('/mcp', async (c) => {
         return fail(-32601, `method not found: ${req.method}`);
     }
   } catch (e) {
-    return fail(-32603, String((e as Error).message));
+    return fail(e instanceof InputBoundError ? -32602 : -32603, String((e as Error).message));
   }
 });
 
 app.get('/', (c) => c.json({ service: 'demo-discovery-mcp', tools: TOOLS.map((t) => t.name), rest: ['/search?q=', '/names?limit=', '/agents?appContext=&orgRole=', '/agent?key=', '/offerings?key=', '/trust?key=', 'POST /lookup {agents:[0x…]}', 'POST /custody {subjectAgents,credential}'], mcp: 'POST /mcp' }));
 
-export default app;
+// Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
+export default withRedaction(app);

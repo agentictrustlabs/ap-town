@@ -1,6 +1,6 @@
 # Cloudflare Worker — demo-discovery-connector (spec 386). A thin ARD client speaking stateless Streamable HTTP
 # MCP for external assistants (Claude.ai custom connector). Public, read-only, rate-limited. It reaches the
-# discovery registry over a service binding and NOTHING else: never a ministry's A2A or MCP, never a page.
+# discovery registry over a service binding, and `invoke_agent` / `continue_task` send a signed A2A message to the agent a handle names (spend: that agent's model budget) — see src/gateway/tools.ts.
 name = "demo-discovery-connector"
 main = "src/index.ts"
 compatibility_date = "2026-05-19"

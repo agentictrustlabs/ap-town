@@ -22,6 +22,9 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { AgentAccountClient, buildExecuteBatchCallData, type ContractCall } from '@agenticprimitives/agent-account';
 import { buildDeclareAgentTypeCalls, buildTypedClaimCalls, generateClaimSecret, SUBREGISTRY_MIN_COMMIT_AGE_SECONDS, namehash, agentNameUniversalResolverAbi, agentProfileResolverTypeAbi } from '@agenticprimitives/agent-naming';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { redactScript, addRedactionConfig, clip } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';
 const RPC = process.env.RPC_URL ?? '';
@@ -35,6 +38,7 @@ const d = getDeployments('faithchain') as unknown as Record<string, Address> & {
 let key: Hex;
 if (existsSync(KEY_FILE)) key = (JSON.parse(readFileSync(KEY_FILE, 'utf8')) as { privateKey: Hex }).privateKey;
 else { key = generatePrivateKey(); writeFileSync(KEY_FILE, JSON.stringify({ privateKey: key, note: 'the town clerk — custodian of the naming service and its treasury (spec 431). Never commit.' }, null, 2), { mode: 0o600 }); }
+addRedactionConfig({ CLERK_PRIVATE_KEY: key });
 const clerk = privateKeyToAccount(key);
 console.log(`clerk custodian ${clerk.address}`);
 
@@ -67,12 +71,12 @@ async function execute(sender: Address, calls: ContractCall[]): Promise<Hex> {
   const callData = buildExecuteBatchCallData(calls);
   for (let i = 0; i < 6; i++) {
     const b = await post('/account/build-call-userop', { sender, callData });
-    if (!b.ok) throw new Error(`build-call-userop: ${JSON.stringify(b).slice(0, 240)}`);
+    if (!b.ok) throw new Error(`build-call-userop: ${clip(JSON.stringify(b), 240)}`);
     const signature = await clerk.signMessage({ message: { raw: b.userOpHash as Hex } });
     const s = await post('/account/submit-call-userop', { userOp: { ...(b.userOp as object), signature } });
     if (s.ok) return s.transactionHash as Hex;
     if (/AA25|nonce/i.test(JSON.stringify(s))) { await new Promise((r) => setTimeout(r, 3000)); continue; }
-    throw new Error(`submit-call-userop: ${JSON.stringify(s).slice(0, 240)}`);
+    throw new Error(`submit-call-userop: ${clip(JSON.stringify(s), 240)}`);
   }
   throw new Error('submit-call-userop: gave up on the nonce');
 }
