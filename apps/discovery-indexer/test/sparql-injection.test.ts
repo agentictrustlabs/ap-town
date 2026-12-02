@@ -104,14 +104,54 @@ describe('a crawled card projects to exactly the intended triples (audit P9-1)',
 
   it('refuses a non-https, redirecting-or-oversize crawl (P9-11)', async () => {
     const off = PROJECTORS.find((p) => p.kind === 'offerings')!;
-    vi.stubGlobal('fetch', async () => { throw new Error('must not be called for http'); });
-    const f = await off.project({ client: { readContract: async () => 'http://169.254.169.254/latest' }, nameResolver: '0x' + '00'.repeat(20), sa: SA, node: '0x' + '00'.repeat(32), chainId: 34348 } as never);
-    expect(f.present).toBe(false);
-    const big = await (async () => {
-      vi.stubGlobal('fetch', async () => new Response('x'.repeat(600 * 1024), { status: 200 }));
-      return off.project({ client: { readContract: async () => 'https://attacker.example/a2a' }, nameResolver: '0x' + '00'.repeat(20), sa: SA, node: '0x' + '00'.repeat(32), chainId: 34348 } as never);
-    })();
-    expect(big.present).toBe(false);
+    const at = (a2a: string, extra: Record<string, unknown> = {}) => off.project({ client: { readContract: async () => a2a }, nameResolver: '0x' + '00'.repeat(20), sa: SA, node: '0x' + '00'.repeat(32), chainId: 34348, ...extra } as never);
+    const goodCard = JSON.stringify({ agentId: SA, offerings: [{ skillId: 'x.y' }] });
+    // the control: a well-formed card at a public https host is indexed
+    vi.stubGlobal('fetch', async () => new Response(goodCard, { status: 200 }));
+    expect((await at('https://attacker.example/a2a')).present).toBe(true);
+    // http: never fetched
+    let called = false;
+    vi.stubGlobal('fetch', async () => { called = true; return new Response(goodCard, { status: 200 }); });
+    expect((await at('http://169.254.169.254/latest')).present).toBe(false);
+    expect(called).toBe(false);
+    // a VALID card over the byte cap (so a JSON parse failure cannot be what refuses it)
+    const big = JSON.stringify({ agentId: SA, offerings: [{ skillId: 'x.y', description: 'd'.repeat(1500) }], pad: 'p'.repeat(600 * 1024) });
+    vi.stubGlobal('fetch', async () => new Response(big, { status: 200 }));
+    expect((await at('https://attacker.example/a2a')).present).toBe(false);
+    // a redirect: a fetch that follows it would hand back the good card from wherever it pointed
+    vi.stubGlobal('fetch', async (_u: unknown, init?: RequestInit) => {
+      if (init?.redirect === 'manual') return new Response(null, { status: 302, headers: { location: 'https://10.0.0.1/offerings' } });
+      const r = new Response(goodCard, { status: 200 });
+      Object.defineProperty(r, 'redirected', { value: true });
+      return r;
+    });
+    expect((await at('https://attacker.example/a2a')).present).toBe(false);
+    // where the deployment resolves hosts (the Node CLI), a name resolving to a private address is not fetched
+    called = false;
+    vi.stubGlobal('fetch', async () => { called = true; return new Response(goodCard, { status: 200 }); });
+    expect((await at('https://internal.example/a2a', { outbound: { resolveHost: async () => ['10.0.0.7'], requireResolution: true } })).present).toBe(false);
+    expect(called).toBe(false);
+  });
+});
+
+describe('an incomplete offerings list never deletes indexed offerings (audit P9-4 / ADR-0013, fix-up)', () => {
+  const offs = (n: number) => Array.from({ length: n }, (_, i) => ({ skillId: `s.${i}` }));
+  it.each([
+    ['more offerings than are indexed', { agentId: SA, offerings: offs(201) }],
+    ['no offerings field', { agentId: SA }],
+    ['an offerings field that is not a list', { agentId: SA, offerings: { skillId: 'x' } }],
+    ['an entry that is not an object', { agentId: SA, offerings: [{ skillId: 'a' }, 7] }],
+  ])('%s is unknown: the store keeps the agent\'s children', async (_label, card) => {
+    const facet = await offeringsFacetFor(card);
+    expect(facet.present).toBe(false);
+    expect(facet.children).toBeUndefined();
+    const { body } = await flushed([node(SA, [facet])]);
+    expect(body).not.toContain('hasOffering> ?c');
+  });
+  it('a complete list of 200 is a successful crawl', async () => {
+    const facet = await offeringsFacetFor({ agentId: SA, offerings: offs(200) });
+    expect(facet.present).toBe(true);
+    expect(facet.children).toHaveLength(200);
   });
 });
 

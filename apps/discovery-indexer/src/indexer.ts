@@ -16,6 +16,7 @@ import { createPublicClient, http, keccak256, toBytes, encodePacked, type Addres
 import { NAME_REGISTRY_ABI, RESOLVER_ABI, REGISTRY_ABI, ATTESTATION_ABI, CUSTODY_EVENTS_ABI, NAMING_EVENTS_ABI, REGISTRY_EVENTS_ABI, NAME_ATTR_RESOLVER_ABI, NAME_ATTRIBUTE_EVENTS_ABI, PROFILE_EVENTS_ABI, PROFILE_RESOLVER_ABI } from './abi.js';
 import type { AboxStore, AgentNode } from './store.js';
 import { AGENT_KIND_PRED, AGENT_TYPE_PRED, agentKindClass, agentTypeClass } from './ontology.js';
+import type { PushHostResolver } from '@agenticprimitives/a2a/standard';
 import { PROJECTORS, type ProjectCtx, type AttestationHit } from './projectors.js';
 import { custodyToken } from './custody.js';
 
@@ -49,6 +50,10 @@ export interface IndexerConfig {
    *  set at deploy, so a small window also catches near-deploy recovery/multi-credential changes. Chunked
    *  with `attestChunk`. Widen `custodyWindow` if an agent rotated credentials long after deploy. */
   custodyWindow: number;
+  /** How a record-derived URL's host is judged before the crawl fetches it (audit P9-11). On a Worker the outbound
+   *  fetch cannot reach private ranges and the literal-host policy is the check; a host on a network that can (the
+   *  Node CLI) supplies `resolveHost` with `requireResolution`, so a name resolving to a private address is refused. */
+  outbound?: { resolveHost?: PushHostResolver; requireResolution?: boolean };
 }
 
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
@@ -194,7 +199,7 @@ export class DiscoveryIndexer {
   }
 
   private async projectAgent(sa: Address, name: string | null, node: Hex, block: number, attestations: Map<string, AttestationHit[]>, attestationsScanned: boolean): Promise<AgentNode> {
-    const ctx: ProjectCtx = { client: this.client, chainId: this.cfg.chainId, sa, name, node, nameRegistry: this.cfg.nameRegistry, resolver: this.cfg.resolver, nameResolver: this.cfg.nameResolver, registry: this.cfg.registry, profileResolver: this.cfg.profileResolver, relationship: this.cfg.relationship, discoveryRegistryId: this.cfg.discoveryRegistryId, attestations, attestationsScanned };
+    const ctx: ProjectCtx = { client: this.client, chainId: this.cfg.chainId, sa, name, node, nameRegistry: this.cfg.nameRegistry, resolver: this.cfg.resolver, nameResolver: this.cfg.nameResolver, registry: this.cfg.registry, profileResolver: this.cfg.profileResolver, relationship: this.cfg.relationship, discoveryRegistryId: this.cfg.discoveryRegistryId, attestations, attestationsScanned, ...(this.cfg.outbound ? { outbound: this.cfg.outbound } : {}) };
     const facets = await Promise.all(PROJECTORS.map((p) => p.project(ctx).catch((e) => ({ kind: p.kind, present: false, shapeIri: null, conforms: false, data: {}, pending: `error: ${String((e as Error)?.message ?? e)}` }))));
     // Agent-kind subclass from on-chain agentKind (node-keyed on the AgentNameResolver). Null = not declared
     // on-chain → typed only ap:Agent (never inferred from the name; ADR-0040).

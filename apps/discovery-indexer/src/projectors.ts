@@ -4,7 +4,7 @@
 // facet. The indexer runs ALL projectors per agent and merges their facets into a single A-box node keyed
 // by the SA. Adding a source = drop a FacetProjector here; the pipeline, store, and UI are unchanged.
 
-import { fetchTextBounded } from '@agenticprimitives/a2a/standard';
+import { fetchTextBounded, type PushHostResolver } from '@agenticprimitives/a2a/standard';
 import { parseCapabilityIds } from '@agenticprimitives/capability-claims';
 import { keccak256, toBytes, type Address, type Hex, type PublicClient } from 'viem';
 import { RESOLVER_ABI, NAME_REGISTRY_ABI, REGISTRY_ABI, REGISTRY_STATUS, PROFILE_RESOLVER_ABI, NAME_ATTR_RESOLVER_ABI, RELATIONSHIP_ABI, EDGE_STATUS } from './abi.js';
@@ -43,6 +43,8 @@ export interface ProjectCtx {
   /** Whether the Attested-log sweep actually RAN for this projection. An empty `attestations` map with
    *  `attestationsScanned: false` means "unknown", not "none" (ADR-0013) — see the attestation projector. */
   attestationsScanned: boolean;
+  /** Host judgement for record-derived URLs (see `IndexerConfig.outbound`). */
+  outbound?: { resolveHost?: PushHostResolver; requireResolution?: boolean };
 }
 
 export interface FacetProjector {
@@ -382,7 +384,7 @@ async function digestOf(body: string): Promise<string> {
  *  the Node CLI can — so the Worker cron's crawl always fails and MUST leave the CLI-populated offerings be. */
 const offerings: FacetProjector = {
   kind: 'offerings',
-  async project({ client, nameResolver, sa, node, chainId }): Promise<ProjectedFacet> {
+  async project({ client, nameResolver, sa, node, chainId, outbound }): Promise<ProjectedFacet> {
     // Failure/unknown: NO children key → store preserves existing offering nodes (never wipes on a failed read).
     const unknown = (pending?: string): ProjectedFacet => ({ kind: 'offerings', present: false, shapeIri: SHAPE.Offering, conforms: true, data: {}, pending });
     // a2aEndpoint is a node-keyed record on the AgentNameResolver (spec 280) — NOT on the profile resolver.
@@ -391,7 +393,7 @@ const offerings: FacetProjector = {
     const url = `${a2a.replace(/\/$/, '')}/offerings?view=public`;
     try {
       // A record-derived URL: https only, no redirects, a deadline and a byte cap (P9-11) — the package's bounded fetch.
-      const { res, text } = await fetchTextBounded((u, i) => fetch(u, i), url, { headers: { accept: 'application/json' } }, { timeoutMs: CRAWL_TIMEOUT_MS, maxBytes: CARD_BYTES_MAX });
+      const { res, text } = await fetchTextBounded((u, i) => fetch(u, i), url, { headers: { accept: 'application/json' } }, { timeoutMs: CRAWL_TIMEOUT_MS, maxBytes: CARD_BYTES_MAX, ...outbound });
       if (!res.ok) return unknown(`crawl ${url} → HTTP ${res.status}`);
       const card = JSON.parse(text) as OfferingsCard;
       if (typeof card !== 'object' || card === null) return unknown(`crawl ${url} → card is not an object`);
@@ -399,7 +401,13 @@ const offerings: FacetProjector = {
       if (card.agentId !== undefined && (typeof card.agentId !== 'string' || card.agentId.toLowerCase() !== sa.toLowerCase())) {
         return unknown(`crawl ${url} → agentId ${card.agentId} ≠ ${sa} (foreign-SA card; not indexed)`);
       }
-      const list = (Array.isArray(card.offerings) ? card.offerings : []).filter((o): o is CardOffering => typeof o === 'object' && o !== null).slice(0, CARD_OFFERINGS_MAX);
+      // A successful crawl REPLACES the agent's indexed offerings, so only a complete, well-formed list counts as one:
+      // no `offerings` array, an entry that is not an object, or more entries than are indexed is "unknown" — the
+      // store then keeps what it holds rather than deleting children on a partial read (ADR-0013).
+      if (!Array.isArray(card.offerings)) return unknown(`crawl ${url} → card has no offerings list`);
+      if (card.offerings.length > CARD_OFFERINGS_MAX) return unknown(`crawl ${url} → ${card.offerings.length} offerings, over the ${CARD_OFFERINGS_MAX} indexed`);
+      if (!card.offerings.every((o) => typeof o === 'object' && o !== null && !Array.isArray(o))) return unknown(`crawl ${url} → an offering is not an object`);
+      const list = card.offerings as CardOffering[];
       const observedAt = cardInstant(card.observedAt) ?? Math.floor(Date.now() / 1000);
       const cardDigest = await digestOf(text);
       const children: ProjectedChildNode[] = list.filter((o) => cardText(o.skillId)).map((o) => {

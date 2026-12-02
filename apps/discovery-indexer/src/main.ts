@@ -4,6 +4,7 @@
 //   RPC_URL=… TLDS=me,org,svc npx tsx src/main.ts
 
 import { readFileSync, existsSync } from 'node:fs';
+import { lookup } from 'node:dns/promises';
 import { DiscoveryIndexer, type IndexerConfig } from './indexer.js';
 import { storeFromEnv } from './store.js';
 import { PROJECTORS } from './projectors.js';
@@ -53,6 +54,8 @@ const cfg: IndexerConfig = {
   attestLookback: Number(process.env.ATTEST_LOOKBACK ?? 300000),
   attestChunk: Number(process.env.ATTEST_CHUNK ?? 1999), // logs RPC range cap (public Base = 2000)
   custodyWindow: Number(process.env.CUSTODY_WINDOW ?? 9),
+  // This process can reach private ranges, so a crawled host is resolved first and every address must be public.
+  outbound: { resolveHost: async (host) => (await lookup(host, { all: true })).map((a) => a.address), requireResolution: true },
 };
 
 const store = storeFromEnv();
