@@ -390,6 +390,8 @@ export class DiscoveryIndexer {
     await this.store.upsert(nodes);
     if (custodyComplete) await this.store.setCustodyTokens(custodyTokens);
     await this.store.flush();
+    const notReplaced = this.store.custodyNotReplaced;
+    if (notReplaced) console.warn(`[agent-indexer] ${notReplaced} — existing custody graph PRESERVED. Re-run once every agent writes (or scripts/rebuild-custody.ts).`);
     const { written, rejected, unwritten } = this.flushOutcome(nodes);
     return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten };
   }

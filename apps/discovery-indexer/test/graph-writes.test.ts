@@ -189,3 +189,74 @@ describe('the targeted projection (fix-up 2)', () => {
     expect(reads.filter((x) => x.blockNumber !== 100n)).toEqual([]);
   });
 });
+
+describe('the full custody replacement never runs past a failed agent write (audit P9-4, fix-up 4)', () => {
+  const tOld = '0x' + '0d'.repeat(32), tA = '0x' + 'a1'.repeat(32), tB = '0x' + 'b1'.repeat(32);
+  const seeded = () => {
+    const g = new MiniGraph();
+    g.update(`INSERT DATA { GRAPH <${CUSTODY_GRAPH}> { <${custodyMemberIri(tOld as `0x${string}`)}> a <https://agenticprimitives.dev/ns/core#CustodyMember> } }`);
+    return g;
+  };
+  async function fullRun(g: MiniGraph, refuse?: (body: string) => number | null) {
+    const db = graphDbFetch(g, refuse);
+    vi.stubGlobal('fetch', db.fetch);
+    const store = new SparqlGraphStore('https://graphdb.invalid/statements');
+    await store.upsert([node(A, 10, []), node(B, 10, [])]);
+    await store.setCustodyTokens([tA, tB]);
+    await store.flush();
+    vi.unstubAllGlobals();
+    return { store, bodies: db.bodies };
+  }
+  const members = (g: MiniGraph) => g.triples(CUSTODY_GRAPH).map(([s]) => s).sort();
+
+  it('an agent write answered 503: the custody graph is not dropped or replaced, and the store says so', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const g = seeded();
+    const { store, bodies } = await fullRun(g, (body) => (body.includes(B) ? 503 : null));
+    expect(store.unwritten.map((u) => u.smartAgent)).toEqual([B]);
+    expect(bodies.some((b) => b.includes('DROP'))).toBe(false);
+    expect(members(g)).toEqual([custodyMemberIri(tOld as `0x${string}`)]);
+    expect(store.custodyNotReplaced).toMatch(/not replaced/);
+  });
+
+  it('an agent refused (400): the same — the replacement waits for a run that writes every agent', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const g = seeded();
+    const { store, bodies } = await fullRun(g, (body) => (body.includes(B) ? 400 : null));
+    expect(store.rejected.map((u) => u.smartAgent)).toEqual([B]);
+    expect(bodies.some((b) => b.includes('DROP'))).toBe(false);
+    expect(members(g)).toEqual([custodyMemberIri(tOld as `0x${string}`)]);
+  });
+
+  it('control: every agent written — the custody graph is replaced whole', async () => {
+    const g = seeded();
+    const { store } = await fullRun(g);
+    expect(members(g)).toEqual([custodyMemberIri(tA as `0x${string}`), custodyMemberIri(tB as `0x${string}`)].sort());
+    expect(store.custodyNotReplaced).toBeNull();
+  });
+});
+
+describe('the write read-back finds the repository under any statements URL (fix-up 4)', () => {
+  it('a 204 write to a /statements URL with a query string is confirmed, not retried forever', async () => {
+    const g = new MiniGraph();
+    const db = graphDbFetch(g);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (u: unknown, init?: RequestInit) => { urls.push(String(u)); return db.fetch(u, init); });
+    const store = new SparqlGraphStore('https://graphdb.invalid/repositories/kb/statements?infer=false');
+    await store.upsert([node(A, 10, [])]);
+    await store.flush();
+    expect(store.unwritten).toEqual([]);
+    expect(store.superseded).toEqual([]);
+    expect(urls).toEqual([
+      'https://graphdb.invalid/repositories/kb/statements?infer=false',
+      'https://graphdb.invalid/repositories/kb?infer=false',
+    ]);
+  });
+  it('a URL whose path is not …/statements still has no read-back endpoint (the write stays unconfirmed)', async () => {
+    vi.stubGlobal('fetch', graphDbFetch(new MiniGraph()).fetch);
+    const store = new SparqlGraphStore('https://graphdb.invalid/update?x=/statements');
+    await store.upsert([node(A, 10, [])]);
+    await store.flush();
+    expect(store.unwritten.map((u) => u.smartAgent)).toEqual([A]);
+  });
+});

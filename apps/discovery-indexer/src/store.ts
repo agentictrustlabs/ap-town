@@ -81,6 +81,8 @@ export interface AboxStore {
   /** After `flush`: agents whose write applied nothing because the graph holds them from a LATER block. Not written
    *  and not owed — a newer projection stands, and it is the one whose results are published. */
   readonly superseded?: ReadonlyArray<{ smartAgent: string; error: string }>;
+  /** After `flush`: why a requested full custody replacement was not made, or null/absent when it was (or none was asked). */
+  readonly custodyNotReplaced?: string | null;
 }
 
 const FACET_PRED: Record<string, string> = {
@@ -202,6 +204,16 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
   return { subject: s, triples: t, freshChildren, childNodes };
 }
 
+/** The repository a GraphDB / RDF4J `…/statements` update URL belongs to (where a query is asked), or null when the
+ *  URL's PATH does not end in `/statements`. Parsed as a URL: a query string or fragment is kept, never matched. */
+export function repositoryEndpoint(statementsUrl: string): string | null {
+  let u: URL;
+  try { u = new URL(statementsUrl); } catch { return null; }
+  if (!/\/statements\/?$/.test(u.pathname)) return null;
+  u.pathname = u.pathname.replace(/\/statements\/?$/, '');
+  return u.toString();
+}
+
 /** GraphDB / SPARQL 1.1 Update store (agentkg.io). Enabled when GRAPHDB_URL is set. Idempotent: each
  *  agent's subject is DELETEd then re-INSERTed so re-runs converge (no duplicate triples). */
 export class SparqlGraphStore implements AboxStore {
@@ -217,8 +229,11 @@ export class SparqlGraphStore implements AboxStore {
   superseded: Array<{ smartAgent: string; error: string }> = [];
   /** Where the read-back after each agent's write is asked. GraphDB / RDF4J: the repository, beside `…/statements`. */
   private queryEndpoint: string | null;
+  /** After `flush`: why a requested full custody replacement was NOT made (an agent of the same flush was not written),
+   *  or null. The custody graph is then left exactly as it was. */
+  custodyNotReplaced: string | null = null;
   constructor(private endpoint: string, private auth: SparqlAuth = {}, queryEndpoint?: string) {
-    this.queryEndpoint = queryEndpoint ?? (/\/statements\/?$/.test(endpoint) ? endpoint.replace(/\/statements\/?$/, '') : null);
+    this.queryEndpoint = queryEndpoint ?? repositoryEndpoint(endpoint);
   }
   async upsert(nodes: AgentNode[]) { this.pending.push(...nodes); }
   async setCustodyTokens(tokens: string[]) { this.custody = tokens; }
@@ -236,6 +251,7 @@ export class SparqlGraphStore implements AboxStore {
     this.rejected = [];
     this.unwritten = [];
     this.superseded = [];
+    this.custodyNotReplaced = null;
     if (this.pending.length) {
       // ONE agent per update request (audit P9-4, isolated at the write boundary): building an agent's statements
       // can throw (a value that cannot be a SPARQL term) and GraphDB can refuse an agent's update; either drops THAT
@@ -312,6 +328,14 @@ export class SparqlGraphStore implements AboxStore {
       this.pending = [];
     }
     const stmts: string[] = [];
+    if (this.custody !== null && (this.unwritten.length || this.rejected.length)) {
+      // The full replacement belongs to the agents of this run; it is not made past an agent that was not written
+      // (audit P9-4, fix-up 4), so the graph's agents and its custody set never come from two different runs. The
+      // existing custody graph stays as it was; a run that writes every agent (or rebuild-custody) replaces it.
+      this.custodyNotReplaced = `custody graph not replaced: ${this.unwritten.length + this.rejected.length} agent(s) of this run were not written`;
+      console.log(`[store] ${this.custodyNotReplaced}`);
+      this.custody = null;
+    }
     if (this.custody !== null) {
       // Full rebuild of the opaque custody-membership graph (ADR-0040): drop then re-insert, so revoked
       // custodians drop out. Tokens are public + on-chain-reproducible; no agent→custodian edge is stored.
