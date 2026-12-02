@@ -141,3 +141,33 @@ describe('laneBindingFor', () => {
     expect(() => laneBindingFor({ LANE_ROUTES: 'edge.faithnet.io=EDGE' }, 'edge.faithnet.io')).toThrow(/not bound/);
   });
 });
+
+describe('every shelf read is bounded (audit P9-11, fix-up)', () => {
+  it('a lane page over the byte cap is not read, and nothing indexed is withdrawn', async () => {
+    const { deps, log } = harness({ file: await releasedFile(), prev: ['keep'] });
+    deps.fetchPublic = async () => new Response(JSON.stringify({ result: { parts: [{ data: { read: true, text: 'x'.repeat(2 * 1024 * 1024) } }] } }));
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'skipped' });
+    expect(log.deleted).toEqual([]);
+    expect(log.updates).toEqual([]);
+  });
+  it('a card that redirects is refused, not followed', async () => {
+    const seen: string[] = [];
+    const { deps } = harness({ file: await releasedFile(), records: { cardUri: `${ORIGIN}/.well-known/agent-card.json`, a2aEndpoint: null }, card: { supportedInterfaces: [{ url: LANE, protocolBinding: 'JSONRPC' }] } });
+    const inner = deps.fetchPublic;
+    deps.fetchPublic = async (url, init) => {
+      seen.push(url);
+      if (url.endsWith('agent-card.json') && init?.redirect === 'manual') return new Response(null, { status: 302, headers: { location: 'https://10.0.0.1/card' } });
+      return inner(url, init);
+    };
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'skipped' });
+    expect(seen).not.toContain(LANE);
+  });
+  it('a lane named over plain http is never fetched', async () => {
+    const seen: string[] = [];
+    const { deps } = harness({ file: await releasedFile(), endpoint: 'http://169.254.169.254/a2a' });
+    const inner = deps.fetchPublic;
+    deps.fetchPublic = (url, init) => { seen.push(url); return inner(url, init); };
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'skipped' });
+    expect(seen).toEqual([]);
+  });
+});

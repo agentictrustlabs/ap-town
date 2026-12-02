@@ -19,6 +19,7 @@
 // costs a read of the owner's own public lane, which answers exactly what it answers anyone.
 import type { Address, Hex, PublicClient } from 'viem';
 import { parseSessionWrappedSignature, verifySessionLeafSignatureAt } from '@agenticprimitives/a2a';
+import { fetchTextBounded, OUTBOUND_CARD_MAX_BYTES } from '@agenticprimitives/a2a/standard';
 import { hashDelegation } from '@agenticprimitives/delegation';
 import { canonicalDigest, computeLockDigest, computeReleaseId } from '@agenticprimitives/content-storage';
 import { PUBLISHED_WORK_TERMS as W, SHELF_GRAPH } from '@agenticprimitives/ontology';
@@ -64,6 +65,15 @@ const ENTRY_RE = /^[A-Za-z0-9_-]{1,64}$/;
  *  not (spec 413 §5) — the manifest's facts belong in the graph as facts, not in the index as text. */
 const PAGE_KINDS = new Set(['md', 'skill']);
 const LANE_PAGE_MAX = 40;
+/** Every read here is of a URL the chain or a card named (audit P9-11): https only, no redirect followed, a deadline and
+ *  a byte cap per response — the package's bounded fetch, over whichever transport `fetchPublic` is — and a cap on the
+ *  whole text. A work longer than that is not projected (and not withdrawn: it was not read). */
+const LANE_TIMEOUT_MS = 10_000;
+const LANE_PAGE_BYTES = 1024 * 1024;
+const SHELF_TEXT_MAX = 2 * 1024 * 1024;
+const bounded = (deps: ShelfDeps, url: string, init: RequestInit, maxBytes: number) =>
+  fetchTextBounded((u, i) => deps.fetchPublic(u, i), url, init, { timeoutMs: LANE_TIMEOUT_MS, maxBytes });
+const parseJson = (t: string): unknown => { try { return JSON.parse(t); } catch { return null; } };
 const USV_ABI = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
 
@@ -90,9 +100,9 @@ async function sha256Hex(text: string): Promise<string> {
  */
 async function laneOf(deps: ShelfDeps, records: { cardUri: string | null; a2aEndpoint: string | null }): Promise<{ endpoint: string } | { skipped: string }> {
   if (records.cardUri) {
-    const res = await deps.fetchPublic(records.cardUri, { headers: { accept: 'application/json' } }).catch(() => null);
-    if (!res?.ok) return { skipped: `the owner's card (${records.cardUri}) could not be read` };
-    const card = (await res.json().catch(() => null)) as { supportedInterfaces?: Array<{ url?: string; protocolBinding?: string }>; url?: string } | null;
+    const got = await bounded(deps, records.cardUri, { headers: { accept: 'application/json' } }, OUTBOUND_CARD_MAX_BYTES).catch(() => null);
+    if (!got?.res.ok) return { skipped: `the owner's card (${records.cardUri}) could not be read` };
+    const card = parseJson(got.text) as { supportedInterfaces?: Array<{ url?: string; protocolBinding?: string }>; url?: string } | null;
     const url = card?.supportedInterfaces?.find((i) => i.protocolBinding === 'JSONRPC')?.url ?? card?.url ?? null;
     if (!url || !/^https:\/\//.test(url)) return { skipped: 'the owner\'s card names no https JSON-RPC interface' };
     return { endpoint: url };
@@ -102,19 +112,19 @@ async function laneOf(deps: ShelfDeps, records: { cardUri: string | null; a2aEnd
 }
 
 async function lane(deps: ShelfDeps, endpoint: string, data: Record<string, unknown>): Promise<Record<string, unknown> | null> {
-  const res = await deps.fetchPublic(endpoint, {
+  const got = await bounded(deps, endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json', 'a2a-version': '1.0' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: crypto.randomUUID(), role: 'ROLE_USER', parts: [{ data }] } } }),
-  }).catch(() => null);
-  if (!res?.ok) return null;
-  const out = (await res.json().catch(() => null)) as { result?: { parts?: Array<{ data?: Record<string, unknown> }> } } | null;
+  }, LANE_PAGE_BYTES).catch(() => null);
+  if (!got?.res.ok) return null;
+  const out = parseJson(got.text) as { result?: { parts?: Array<{ data?: Record<string, unknown> }> } } | null;
   return out?.result?.parts?.find((p) => p.data && typeof p.data === 'object')?.data ?? null;
 }
 
 /** The whole public text, read page by page (`offset`) so a long work's commitment can be checked. `null` when the lane
  *  will not serve it (not public, not a page, gone) — `unreachable` when the lane itself could not be asked. */
-async function readWhole(deps: ShelfDeps, endpoint: string, entryId: string): Promise<{ file: ShelfFile; text: string } | null | 'unreachable'> {
+async function readWhole(deps: ShelfDeps, endpoint: string, entryId: string): Promise<{ file: ShelfFile; text: string } | null | 'unreachable' | 'oversize'> {
   let text = '';
   let file: ShelfFile | null = null;
   for (let page = 0; page < LANE_PAGE_MAX; page++) {
@@ -125,6 +135,7 @@ async function readWhole(deps: ShelfDeps, endpoint: string, entryId: string): Pr
     // A page is appended only if it is a continuation: a lane that ignores `offset` returns the head again, and
     // concatenating it would hash a text nobody wrote — so the commitment check below fails closed on it.
     text += r.text;
+    if (text.length > SHELF_TEXT_MAX) return 'oversize';
     const chars = typeof r.chars === 'number' ? r.chars : text.length;
     if (r.truncated !== true || text.length >= chars || !r.text) break;
   }
@@ -186,6 +197,7 @@ export async function projectShelfEntry(deps: ShelfDeps, hint: ShelfHint): Promi
   const read = await readWhole(deps, endpoint, hint.entryId);
   // CRAWL FAILURE ≠ WITHDRAWN (ADR-0013, the offerings rule): an unreachable lane leaves what is indexed in place.
   if (read === 'unreachable') return { status: 'skipped', owner: hint.owner, entryId: hint.entryId, reason: 'the owner\'s public lane could not be reached' };
+  if (read === 'oversize') return { status: 'skipped', owner: hint.owner, entryId: hint.entryId, reason: `the work is longer than the ${SHELF_TEXT_MAX} characters indexed` };
   if (!read) return withdraw(deps, hint, 'not on the owner\'s public shelf');
   if (read.file.isFolder || !PAGE_KINDS.has(read.file.kind)) return withdraw(deps, hint, `a ${read.file.isFolder ? 'folder' : read.file.kind} is not projected as a passage`);
   const failed = await verifyRelease(deps, owner, read.file, read.text);
