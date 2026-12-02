@@ -17,7 +17,7 @@
 //
 // A hint is only a hint: `{owner, entryId}` — two public identifiers, no content. Losing one costs freshness; forging one
 // costs a read of the owner's own public lane, which answers exactly what it answers anyone.
-import type { Address, Hex, PublicClient } from 'viem';
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, hashMessage, type Address, type Hex, type PublicClient } from 'viem';
 import { parseSessionWrappedSignature, verifySessionLeafSignatureAt } from '@agenticprimitives/a2a';
 import { fetchTextBounded, OUTBOUND_CARD_MAX_BYTES } from '@agenticprimitives/a2a/standard';
 import { hashDelegation } from '@agenticprimitives/delegation';
@@ -25,6 +25,7 @@ import { canonicalDigest, computeLockDigest, computeReleaseId } from '@agenticpr
 import { PUBLISHED_WORK_TERMS as W, SHELF_GRAPH } from '@agenticprimitives/ontology';
 import { iri, lit } from './sparql-terms.js';
 import { writePassages, type VectorWriter, type WorkersAi } from './vectors.js';
+import { publicError } from './errors.js';
 
 export interface ShelfHint { owner: string; entryId: string }
 
@@ -52,6 +53,8 @@ export interface ShelfDeps {
   previousIds: (key: string) => Promise<string[]>;
   rememberIds: (key: string, ids: string[]) => Promise<void>;
   now?: () => Date;
+  /** The configured URLs whose tokens a reason must never carry (the chain gateway's, GraphDB's). */
+  secretUrls?: ReadonlyArray<string | undefined>;
 }
 
 export type ShelfOutcome =
@@ -75,6 +78,8 @@ const bounded = (deps: ShelfDeps, url: string, init: RequestInit, maxBytes: numb
   fetchTextBounded((u, i) => deps.fetchPublic(u, i), url, init, { timeoutMs: LANE_TIMEOUT_MS, maxBytes });
 const parseJson = (t: string): unknown => { try { return JSON.parse(t); } catch { return null; } };
 const USV_ABI = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
+const ERC1271_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
+const ERC1271_MAGIC = '0x1626ba7e';
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
 
 export function isShelfHint(v: unknown): v is ShelfHint {
@@ -142,7 +147,18 @@ async function readWhole(deps: ShelfDeps, endpoint: string, entryId: string): Pr
   return file ? { file, text } : null;
 }
 
-/** (b) + (c): the release reproduces from the served content, the text is the committed text, and the owner signed. */
+/** The chain could not be asked (fix-up 3): an outage, not an answer. The release is neither verified nor refused, so
+ *  what is indexed stays and the hint is retried. */
+export class ChainUnreadable extends Error {
+  constructor(readonly causeError: unknown) { super('the chain could not be read'); }
+}
+/** A read that reverted, or found no contract to ask, is the chain's ANSWER; any other failure is an outage. */
+function isChainAnswer(e: unknown): boolean {
+  return e instanceof BaseError && !!e.walk((x) => x instanceof ContractFunctionRevertedError || x instanceof ContractFunctionZeroDataError);
+}
+
+/** (b) + (c): the release reproduces from the served content, the text is the committed text, and the owner signed.
+ *  Returns null when it holds, the reason when it does not; throws `ChainUnreadable` when the chain could not be asked. */
 export async function verifyRelease(deps: Pick<ShelfDeps, 'client' | 'contracts' | 'chainId'>, owner: Address, file: ShelfFile, text: string): Promise<string | null> {
   const rel = file.release;
   if (!rel) return 'never released — public but not published';
@@ -165,15 +181,40 @@ export async function verifyRelease(deps: Pick<ShelfDeps, 'client' | 'contracts'
   if (parseSessionWrappedSignature(rel.signature)) {
     if (!deps.contracts) return 'the release is signed under a session leaf and this indexer names no delegation contracts to verify it';
     const c = deps.contracts;
+    // The verifier turns a failed read into a reason string carrying the library's message (and with it the RPC URL).
+    // Each read is classified here first: an outage is recorded and the verifier only sees a fixed message.
+    let outage: unknown = null;
+    const asked = async <T>(read: () => Promise<T>, onRevert: () => T): Promise<T> => {
+      try { return await read(); }
+      catch (e) {
+        if (isChainAnswer(e)) return onRevert();
+        outage ??= e;
+        throw new Error('chain read failed');
+      }
+    };
     const failed = await verifySessionLeafSignatureAt({
       signer: owner, digest: rel.releaseId as Hex, signature: rel.signature, timestampEnforcer: c.timestampEnforcer, at: Number.isFinite(at) ? at : 0,
-      isRevoked: async (d) => (await deps.client.readContract({ address: c.delegationManager, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [hashDelegation(d, deps.chainId, c.delegationManager)] })) === true,
-      verifyDelegationSig: async (d) => (await deps.client.readContract({ address: c.universalSignatureValidator, abi: USV_ABI, functionName: 'isValidSig', args: [d.delegator, hashDelegation(d, deps.chainId, c.delegationManager), d.signature] })) === true,
+      isRevoked: (d) => asked(async () => (await deps.client.readContract({ address: c.delegationManager, abi: IS_REVOKED_ABI, functionName: 'isRevoked', args: [hashDelegation(d, deps.chainId, c.delegationManager)] })) === true, () => { throw new Error('isRevoked reverted'); }),
+      verifyDelegationSig: (d) => asked(async () => (await deps.client.readContract({ address: c.universalSignatureValidator, abi: USV_ABI, functionName: 'isValidSig', args: [d.delegator, hashDelegation(d, deps.chainId, c.delegationManager), d.signature] })) === true, () => false),
     });
+    if (outage) throw new ChainUnreadable(outage);
     return failed;
   }
-  const ok = await deps.client.verifyMessage({ address: owner, message: { raw: rel.releaseId as Hex }, signature: rel.signature as Hex }).catch(() => false);
-  return ok ? null : 'the owner Smart Agent does not accept the release signature (ERC-1271)';
+  let ok: boolean;
+  try { ok = await deps.client.verifyMessage({ address: owner, message: { raw: rel.releaseId as Hex }, signature: rel.signature as Hex }); }
+  catch (e) { if (!isChainAnswer(e)) throw new ChainUnreadable(e); ok = false; }
+  if (ok) return null;
+  // viem's verifyMessage answers `false` for a transport failure as well as for a refusal (it folds every call error
+  // into "not valid"), so a `false` withdraws only once the owner itself has refused the signature. This read can never
+  // make a release valid: an owner that now accepts it means the first answer was not one — retried, not projected.
+  try {
+    const magic = await deps.client.readContract({ address: owner, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [hashMessage({ raw: rel.releaseId as Hex }), rel.signature as Hex] });
+    if (typeof magic === 'string' && magic.toLowerCase() === ERC1271_MAGIC) throw new ChainUnreadable(new Error('the signature check could not be completed'));
+  } catch (e) {
+    if (e instanceof ChainUnreadable) throw e;
+    if (!isChainAnswer(e)) throw new ChainUnreadable(e);
+  }
+  return 'the owner Smart Agent does not accept the release signature (ERC-1271)';
 }
 
 async function withdraw(deps: ShelfDeps, hint: ShelfHint, reason: string): Promise<ShelfOutcome> {
@@ -200,8 +241,15 @@ export async function projectShelfEntry(deps: ShelfDeps, hint: ShelfHint): Promi
   if (read === 'oversize') return { status: 'skipped', owner: hint.owner, entryId: hint.entryId, reason: `the work is longer than the ${SHELF_TEXT_MAX} characters indexed` };
   if (!read) return withdraw(deps, hint, 'not on the owner\'s public shelf');
   if (read.file.isFolder || !PAGE_KINDS.has(read.file.kind)) return withdraw(deps, hint, `a ${read.file.isFolder ? 'folder' : read.file.kind} is not projected as a passage`);
-  const failed = await verifyRelease(deps, owner, read.file, read.text);
-  if (failed) return withdraw(deps, hint, failed);
+  // A verification that could not be MADE is "could not look" (fix-up 3): skipped and retried, nothing withdrawn. Every
+  // reason leaves through `publicError` — the chain gateway's URL carries its token (fix-up 3).
+  let failed: string | null;
+  try { failed = await verifyRelease(deps, owner, read.file, read.text); }
+  catch (e) {
+    if (!(e instanceof ChainUnreadable)) throw e;
+    return { status: 'skipped', owner: hint.owner, entryId: hint.entryId, reason: `the chain could not be reached to verify the release (${publicError(e.causeError, deps.secretUrls)})` };
+  }
+  if (failed) return withdraw(deps, hint, publicError(failed, deps.secretUrls));
 
   const rel = read.file.release!;
   const observedAt = (deps.now?.() ?? new Date()).toISOString();

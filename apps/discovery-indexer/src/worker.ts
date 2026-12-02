@@ -236,6 +236,7 @@ function shelfDeps(env: Env): ShelfDeps | null {
     sparqlUpdate: (u) => store(env).update(u),
     previousIds: async (key) => { try { return JSON.parse((await kv.get(key)) ?? '[]') as string[]; } catch { return []; } },
     rememberIds: (key, ids) => kv.put(key, JSON.stringify(ids)),
+    secretUrls: [env.RPC_URL, env.LOGS_RPC_URL, env.GRAPHDB_URL],
   };
 }
 
