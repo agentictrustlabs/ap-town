@@ -42,6 +42,23 @@ const CORPUS: string[] = [
   'DESCRIBE ?s WHERE { ?s ?p ?o } ORDER BY ?s',
   'ASK { ?s ?p ?o FILTER(?o > 1) }',
   'BASE <http://example.org/> SELECT ?s WHERE { ?s <p> <o> }',
+  // Fix-up 5: comments end at LF, CRLF or a bare CR (SPARQL 1.1 §19.4), `#` inside strings and IRIs is not a
+  // comment, an escaped `\#` in a local name is not one either, and LIMIT/OFFSET inside a subquery are not the top level.
+  'SELECT ?s WHERE { ?s ?p ?o } # comment\nLIMIT 5000',
+  'SELECT ?s WHERE { ?s ?p ?o } # comment\r\nLIMIT 5000',
+  'SELECT ?s WHERE { ?s ?p ?o } # comment\rLIMIT 5000',
+  'SELECT ?s WHERE { ?s ?p ?o } # comment\rLIMIT 50',
+  'SELECT ?s WHERE { ?s ?p ?o } # LIMIT 1\rOFFSET 2 # LIMIT 3\r\nLIMIT 5000 # tail',
+  'SELECT ?s WHERE {\r  ?s ?p ?o # inner LIMIT 1 }\r} # a\rLIMIT 5000',
+  'SELECT ?s WHERE { ?s ?p ?o } # comment ended by CR, no LIMIT\r',
+  'SELECT ?s WHERE { ?s ?p ?o } # a CRLF comment, no LIMIT\r\n',
+  'SELECT ?s WHERE { ?s <http://p/a> "x # not a comment" ; <http://p/b> \'y # nor this\' } LIMIT 5000',
+  'SELECT ?s WHERE { ?s <http://example.org/a#b> """long # string\rLIMIT 1""" } LIMIT 5000',
+  'SELECT ?s WHERE { ?s <http://example.org/x#y> ?o } # c\rVALUES ?o { 1 }',
+  'PREFIX ex: <http://example.org/> SELECT ?s WHERE { ?s ex:a\\#b ?o } LIMIT 5000',
+  'SELECT ?s WHERE { { SELECT ?s WHERE { ?s ?p ?o } LIMIT 3 OFFSET 1 } }',
+  'SELECT ?s WHERE { { SELECT ?s WHERE { ?s ?p ?o } OFFSET 1 LIMIT 9000 } } OFFSET 4',
+  'SELECT ?s WHERE { { SELECT ?s WHERE { ?s ?p ?o } LIMIT 3 } } OFFSET 1 LIMIT 5000',
 ];
 
 const tree = (q: string) => {
@@ -52,7 +69,7 @@ const tree = (q: string) => {
 
 describe('the capped query is the caller\'s query, apart from the cap (audit P9-8, fix-up 4)', () => {
   for (const q of CORPUS) {
-    it(q.replace(/\s+/g, ' ').slice(0, 110), () => {
+    it(q.replace(/\r/g, '\\r').replace(/\n/g, '\\n').slice(0, 110), () => {
       const d = decideKbQuery(q, READ_ALL as never);
       expect(d.ok, d.ok ? '' : d.refusal).toBe(true);
       if (!d.ok) return;

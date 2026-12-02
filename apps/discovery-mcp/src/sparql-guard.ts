@@ -132,46 +132,52 @@ function canonical(value: unknown): string {
     : v));
 }
 
+/** One token of the caller's text as sparqljs's OWN lexer reads it: the terminal name and its source range. */
+interface Token { name: string; start: number; end: number }
+
+/** The caller's text as the parser's lexer tokenises it — the same grammar for comments (ended by LF or CR), strings,
+ *  IRIs and escaped local names that decided the query parses. Nothing here re-implements that grammar. */
+function tokens(q: string): Token[] | null {
+  const parser = new Parser() as unknown as { lexer: Record<string, unknown> & { options: Record<string, unknown> }; terminals_: Record<number, string> };
+  const lexer = Object.create(parser.lexer) as { options: Record<string, unknown>; setInput(i: string, yy: object): void; lex(): number | string; yylloc: { range: [number, number] } };
+  lexer.options = { ...parser.lexer.options, ranges: true };
+  const out: Token[] = [];
+  try {
+    lexer.setInput(q, {});
+    for (let guard = 0; guard <= q.length + 1; guard += 1) {
+      const t = lexer.lex();
+      const name = typeof t === 'number' ? parser.terminals_[t] ?? String(t) : t;
+      if (name === 'EOF') return out;
+      out.push({ name, start: lexer.yylloc.range[0], end: lexer.yylloc.range[1] });
+    }
+  } catch { return null; }
+  return null;
+}
+
 /**
  * The caller's text with its top-level LIMIT set to the cap: the number replaced when there is one, otherwise
- * `LIMIT <cap>` placed after the solution modifiers (before a trailing VALUES block). Only the text outside strings,
- * IRIs and comments, at brace and bracket depth 0, is the top level — a subquery's LIMIT is inside braces. The text
- * is edited, not re-generated: sparqljs's generator does not round-trip every query its parser accepts (two HAVING
- * conditions come back as one bracket the parser refuses). Returns null when no edit point is found.
+ * `LIMIT <cap>` placed before a trailing VALUES block or at the end. The top level is brace depth 0 in the parser's
+ * own token stream — a subquery's LIMIT is inside braces. The text is edited, not re-generated: sparqljs's generator
+ * does not round-trip every query its parser accepts (two HAVING conditions come back as one bracket the parser
+ * refuses). Returns null when no edit point is found; the caller re-parses and compares either way.
  */
 function withCappedLimit(q: string, hasLimit: boolean): string | null {
-  const words: { word: string; start: number; end: number }[] = [];
+  const all = tokens(q);
+  if (!all) return null;
+  const top: Token[] = [];
   let depth = 0;
-  for (let i = 0; i < q.length;) {
-    const ch = q[i];
-    if (ch === '#') { const nl = q.indexOf('\n', i); i = nl < 0 ? q.length : nl; continue; }
-    if (ch === '"' || ch === "'") {
-      const long = q.startsWith(ch.repeat(3), i);
-      const close = long ? ch.repeat(3) : ch;
-      let j = i + close.length;
-      while (j < q.length && !q.startsWith(close, j)) j += q[j] === '\\' ? 2 : 1;
-      i = j + close.length;
-      continue;
-    }
-    if (ch === '<') {
-      const iri = /^<[^<>"{}|^`\\\u0000-\u0020]*>/.exec(q.slice(i));
-      if (iri) { i += iri[0].length; continue; }
-      i += 1; continue;
-    }
-    if (ch === '{' || ch === '(' || ch === '[') { depth += 1; i += 1; continue; }
-    if (ch === '}' || ch === ')' || ch === ']') { depth -= 1; i += 1; continue; }
-    const run = /^[^\s{}()\[\]<>"'#,;=!&|*+\/^]+/.exec(q.slice(i));
-    if (run) { if (depth === 0) words.push({ word: run[0], start: i, end: i + run[0].length }); i += run[0].length; continue; }
-    i += 1;
+  for (const t of all) {
+    if (t.name === '{') { depth += 1; continue; }
+    if (t.name === '}') { depth -= 1; continue; }
+    if (depth === 0) top.push(t);
   }
-  const kw = (w: string) => words.findIndex((t) => t.word.toUpperCase() === w);
   if (hasLimit) {
-    const at = kw('LIMIT');
-    const n = words[at + 1];
-    if (at < 0 || !n || !/^\d+$/.test(n.word)) return null;
+    const at = top.findIndex((t) => t.name === 'LIMIT');
+    const n = top[at + 1];
+    if (at < 0 || !n || n.name !== 'INTEGER') return null;
     return q.slice(0, n.start) + String(KB_RESULT_CAP) + q.slice(n.end);
   }
-  const values = kw('VALUES');
-  if (values >= 0) return `${q.slice(0, words[values].start)}LIMIT ${KB_RESULT_CAP} ${q.slice(words[values].start)}`;
+  const values = top.find((t) => t.name === 'VALUES');
+  if (values) return `${q.slice(0, values.start)}LIMIT ${KB_RESULT_CAP} ${q.slice(values.start)}`;
   return `${q}\nLIMIT ${KB_RESULT_CAP}`;
 }
