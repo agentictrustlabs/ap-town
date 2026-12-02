@@ -188,11 +188,24 @@ export function activateRedaction(env: unknown): Redactor {
   return r;
 }
 
+/** A body type that carries text: no declared type, `text/*`, JSON / XML / JavaScript / form / SPARQL / YAML family,
+ *  SVG, or multipart. Anything else (images, fonts, audio, video, archives, `application/octet-stream`, wasm) is not. */
+const TEXTUAL = /^(text\/|multipart\/|image\/svg\+xml|application\/(json|[\w.+-]*\+(json|xml)|javascript|ecmascript|xml|x-www-form-urlencoded|x-ndjson|ndjson|graphql|yaml|x-yaml|sparql-query|sparql-update))/i;
+export function isTextual(contentType: string | null): boolean {
+  return !contentType?.trim() || TEXTUAL.test(contentType.trim());
+}
+/** Largest text body with a declared length that is read whole, so its `Content-Length` can be kept (fix-up 7). */
+const WHOLE_TEXT_MAX = 16 * 1024 * 1024;
+
 /**
  * A response as it may leave: status text and every header value redacted, a header whose NAME carries a secret
- * dropped, and the body — whatever its type — passed through a byte-level redactor as it streams (a secret is matched
- * by its exact UTF-8 bytes, so text, JSON, an event stream and an octet stream are treated alike, and nothing is
- * buffered beyond a possible partial match). A failure reading the upstream body surfaces as a redacted error.
+ * dropped. The body:
+ *  - not text by its content type (an image, a font, an archive): passed through untouched, `Content-Length` kept;
+ *  - text with a declared length (up to 16 MiB) and no content coding: read whole and matched by its exact UTF-8
+ *    bytes; unchanged, the original bytes leave with their `Content-Length`; changed, with the new length;
+ *  - any other text (a stream, an event stream, a coded or larger body): passed through a byte-level redactor as it
+ *    streams, nothing buffered beyond a possible partial match, `Content-Length` dropped.
+ * A failure reading the upstream body surfaces as a redacted error.
  */
 export async function redactResponse(res: Response, r: Redactor): Promise<Response> {
   if (res.status === 101 || (res as Response & { webSocket?: unknown }).webSocket) return res;
@@ -209,7 +222,25 @@ export async function redactResponse(res: Response, r: Redactor): Promise<Respon
   });
   const statusText = r(res.statusText);
   if (statusText !== res.statusText) changed = true;
-  if (!res.body) return changed ? new Response(null, { status: res.status, statusText, headers }) : res;
+  if (!res.body || !isTextual(res.headers.get('content-type'))) {
+    return changed ? new Response(res.body, { status: res.status, statusText, headers }) : res;
+  }
+  const declared = res.headers.get('content-length');
+  const coding = res.headers.get('content-encoding');
+  if (declared !== null && Number(declared) <= WHOLE_TEXT_MAX && (!coding || /^identity$/i.test(coding.trim()))) {
+    let bytes: Uint8Array;
+    try { bytes = new Uint8Array(await res.arrayBuffer()); } catch (e) { throw redactError(e, r); }
+    // A needle's UTF-8 bytes decode to the needle wherever they stand (a needle never begins with a continuation byte),
+    // so finding none in the decoded text means the bytes hold none.
+    const text = new TextDecoder().decode(bytes);
+    if (!r.needles.some(([n]) => text.includes(n))) {
+      headers.set('content-length', String(bytes.byteLength));
+      return new Response(bytes, { status: res.status, statusText, headers });
+    }
+    const out = new Uint8Array(await new Response(redactStream(new Response(bytes).body!, r)).arrayBuffer());
+    headers.set('content-length', String(out.byteLength));
+    return new Response(out, { status: res.status, statusText, headers });
+  }
   headers.delete('content-length');
   return new Response(redactStream(res.body, r), { status: res.status, statusText, headers });
 }

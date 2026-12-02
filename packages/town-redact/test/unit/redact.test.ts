@@ -41,7 +41,7 @@ describe('registration is by name and structure, never by how a value looks (fix
     expect(r(`Location: ${slugUrl}`)).toBe(`Location: ${slugUrl}`);
   });
   it('discovery-web: the redirect to the configured portal keeps its slug and query', async () => {
-    const web = (await import('../../../../apps/discovery-web/worker/index.ts')).default as { fetch(r: Request, e: unknown): Promise<Response> };
+    const web = (await import(new URL('../../../../apps/discovery-web/worker/index.ts', import.meta.url).pathname)).default as { fetch(r: Request, e: unknown): Promise<Response> };
     const res = await web.fetch(new Request('https://discovery.example/?q=grief'), { PORTAL_FIND: slugUrl, REGISTRY: { fetch: async () => new Response('') } });
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe('https://town.example/find/communityevents2026overview?tab=communityevents2026overview&q=grief');
@@ -88,3 +88,35 @@ describe('matching is exact: nothing shorter than a configured secret is removed
     expect(clip('body: tok_ABCDEF123456 and more', 12, r)).toBe('body: [redac');
   });
 });
+
+describe('a public asset leaves as it came (fix-up 7, regression R7-7)', () => {
+  // At 392d304 the naming Worker served a 4 MiB public asset with its Content-Length; fix-up 6 streamed every body
+  // through the byte redactor, dropping the header and copying the bytes even when nothing matched.
+  const env = { RPC_URL: 'https://rpc.town.example/?k=GATEWAYtoken0042xyz', ASSETS: undefined as unknown };
+  const big = new Uint8Array(4 * 1024 * 1024).map((_, i) => (i * 31) & 0xff);
+  const naming = async (asset: () => Response) => {
+    const w = (await import(new URL('../../../../apps/naming/worker/index.ts', import.meta.url).pathname)).default as { fetch(r: Request, e: unknown, c: unknown): Promise<Response> };
+    return w.fetch(new Request('https://naming.example/assets/app.bin'), { ...env, ASSETS: { fetch: async () => asset() } }, { waitUntil: () => undefined });
+  };
+  it('a binary asset: the same body object, every header, Content-Length included', async () => {
+    const body = new Response(big).body!;
+    const res = await naming(() => new Response(body, { headers: { 'content-type': 'application/octet-stream', 'content-length': String(big.byteLength), etag: '"v1"' } }));
+    expect(res.headers.get('content-length')).toBe(String(big.byteLength));
+    expect(res.headers.get('etag')).toBe('"v1"');
+    expect(res.body).toBe(body);
+  });
+  it('a text asset where nothing matches keeps its Content-Length and bytes', async () => {
+    const js = 'console.log("public bundle");\n'.repeat(100_000);
+    const res = await naming(() => new Response(js, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'content-length': String(new TextEncoder().encode(js).byteLength) } }));
+    expect(res.headers.get('content-length')).toBe(String(new TextEncoder().encode(js).byteLength));
+    expect(await res.text()).toBe(js);
+  });
+  it('a text body that does carry a configured secret is redacted, with its new length', async () => {
+    const text = 'see https://rpc.town.example/?k=GATEWAYtoken0042xyz now';
+    const res = await redactResponse(new Response(text, { headers: { 'content-type': 'application/json', 'content-length': String(text.length) } }), redactorFor(env));
+    const out = await res.text();
+    expect(out).toBe('see https://rpc.town.example/?k=[redacted] now');
+    expect(res.headers.get('content-length')).toBe(String(out.length));
+  });
+});
+

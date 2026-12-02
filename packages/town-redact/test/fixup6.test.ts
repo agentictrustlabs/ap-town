@@ -108,8 +108,10 @@ describe('B. the four disclosures of review 6 (fix-up 6)', () => {
     const env = (registry: (req: Request) => Promise<Response>) => ({ PORTAL_FIND: 'https://town.example/find', REGISTRY: { fetch: registry }, API_TOKEN: SECRET });
     const load = async () => ((await import(join(ROOT, 'apps/discovery-web/worker/index.ts'))) as { default: { fetch: (r: Request, e: unknown, c: unknown) => Promise<Response> } }).default;
     const get = async (registry: (req: Request) => Promise<Response>) => (await load()).fetch(new Request('https://discovery.example/.well-known/ard.json'), env(registry), ctx);
-    it('an octet-stream body, a header name and the status text carry no secret; a public body is byte for byte', async () => {
-      const res = await get(async () => new Response(new TextEncoder().encode(`bin\u0000${SECRET}\u0001 ${SECRET.slice(0, -1)}`), { status: 200, statusText: `OK ${SECRET}`, headers: { 'content-type': 'application/octet-stream', [`x-${SECRET.toLowerCase()}`]: '1', 'x-public': 'yes' } }));
+    it('a text body, a header name and the status text carry no secret; a public body is byte for byte', async () => {
+      // Fix-up 7: a body that is not text by its content type passes through untouched (see redact.test.ts); a text one
+      // is matched by its exact bytes, control characters and all.
+      const res = await get(async () => new Response(new TextEncoder().encode(`bin\u0000${SECRET}\u0001 ${SECRET.slice(0, -1)}`), { status: 200, statusText: `OK ${SECRET}`, headers: { 'content-type': 'text/plain', [`x-${SECRET.toLowerCase()}`]: '1', 'x-public': 'yes' } }));
       const body = new TextDecoder().decode(await res.arrayBuffer());
       expect(body).toBe(`bin\u0000[redacted]\u0001 ${SECRET.slice(0, -1)}`);
       expect(res.statusText).not.toContain(SECRET);
@@ -124,7 +126,7 @@ describe('B. the four disclosures of review 6 (fix-up 6)', () => {
       const res = await get(async () => new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode(`data: ${SECRET.slice(0, 5)}`)); c.enqueue(enc.encode(`${SECRET.slice(5)}\n\n`)); c.close(); } }), { headers: { 'content-type': 'text/event-stream' } }));
       expect(await res.text()).toBe('data: [redacted]\n\n');
     });
-    for (const type of ['text/plain', 'text/event-stream', 'application/octet-stream']) {
+    for (const type of ['text/plain', 'text/event-stream', 'application/json']) {
       it(`a ${type} body that fails mid-read surfaces a redacted error`, async () => {
         const res = await get(async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('partial ')); }, pull(c) { c.error(new Error(`upstream reset while sending ${SECRET}`)); } }), { headers: { 'content-type': type } }));
         const err = await res.text().then(() => null, (e: Error) => e);
