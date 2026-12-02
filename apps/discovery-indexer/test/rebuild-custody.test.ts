@@ -51,4 +51,29 @@ describe('rebuild-custody prints no configured credential (fix-up 4)', () => {
     expect(process.exitCode).toBe(1);
     process.exitCode = 0;
   });
+
+  it('one configured URL serving queries and updates works with GRAPHDB_QUERY_URL unset (fix-up 7, regression R7-2)', async () => {
+    // At 392d304 the script listed the KB at the configured URL when it was not a `…/statements` URL; fix-up 6 exited
+    // before the first request unless GRAPHDB_QUERY_URL was also set.
+    vi.stubEnv('RPC_URL', 'https://rpc.example/');
+    vi.stubEnv('GRAPHDB_URL', 'https://kb.example/sparql');
+    vi.stubEnv('GRAPHDB_QUERY_URL', '');
+    const asked: Array<{ url: string; type: string }> = [];
+    vi.stubGlobal('fetch', async (u: unknown, init?: RequestInit) => {
+      const type = new Headers(init?.headers).get('content-type') ?? '';
+      if (type.startsWith('application/sparql')) asked.push({ url: String(u), type });
+      if (type.startsWith('application/sparql-query')) return String(init?.body).startsWith('ASK') ? Response.json({ boolean: false }) : Response.json({ head: { vars: ['sa'] }, results: { bindings: [] } });
+      if (type.startsWith('application/sparql-update')) return new Response(null, { status: 204 });
+      const rpc = JSON.parse(String(init?.body)) as { id: number; method: string };
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: rpc.method === 'eth_blockNumber' ? '0x64' : '0x' });
+    });
+    const printed: string[] = [];
+    for (const m of ['log', 'warn', 'error'] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { printed.push(a.map(String).join(' ')); });
+    await ((await import('../scripts/rebuild-custody.ts')) as { done: Promise<void> }).done;
+    expect(printed.join('\n')).toContain('custody graph replaced');
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(asked.length).toBeGreaterThan(1);
+    expect(new Set(asked.map((a) => a.url))).toEqual(new Set(['https://kb.example/sparql']));
+  });
 });
+
