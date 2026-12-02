@@ -242,8 +242,17 @@ function boundAgents(list: string[], what: string): void {
   if (list.length > AGENTS_PER_READ_MAX) throw new InputBoundError(`${what} names ${list.length} agents; at most ${AGENTS_PER_READ_MAX} per call — split the request`);
 }
 
+/** The only credentials a membership token is ever made from: an EOA / passkey-PIA address or a passkey
+ *  credentialIdDigest (bytes32). Anything else can match no token, so it is refused before it is hashed — a public
+ *  route must not hash an input of any length once per named agent (fix-up 2). */
+const CUSTODY_CREDENTIAL = /^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+/** A subject is a Smart Agent address; a longer string is refused rather than hashed. */
+const SUBJECT_MAX_CHARS = 42;
+
 export async function checkCustody(env: Env, smartAgents: string[], credential: string): Promise<Record<string, boolean>> {
   boundAgents(smartAgents, 'a custody check');
+  if (!CUSTODY_CREDENTIAL.test(credential)) throw new InputBoundError('credential must be a 0x address or a 0x bytes32 credentialIdDigest');
+  if (smartAgents.some((sa) => sa.length > SUBJECT_MAX_CHARS)) throw new InputBoundError(`a subject agent is longer than ${SUBJECT_MAX_CHARS} characters — subjects are Smart Agent addresses`);
   const out: Record<string, boolean> = {};
   const tokenBySa = new Map<string, string>(); // token → saLower
   for (const sa of smartAgents) { out[sa.toLowerCase()] = false; tokenBySa.set(await custodyToken(credential, sa), sa.toLowerCase()); }

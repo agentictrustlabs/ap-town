@@ -39,4 +39,26 @@ describe('exact reads are whole or refused (audit P9-8, fix-up)', () => {
     expect(body.error?.code).toBe(-32602);
     expect(queried).toEqual([]);
   });
+
+  // fix-up 2 — the credential is hashed once per named agent, so its length is bounded before any hashing
+  it('/custody refuses a credential that is not an address or a bytes32 digest, before hashing or querying', async () => {
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const res = await post('/custody', { credential: '0x' + 'a'.repeat(1_000_000), subjectAgents: Array.from({ length: 500 }, (_, i) => sa(i + 1)) });
+    expect(res.status).toBe(400);
+    expect(digest).not.toHaveBeenCalled();
+    expect(queried).toEqual([]);
+    digest.mockRestore();
+  });
+  it('/custody refuses a subject longer than an address', async () => {
+    const res = await post('/custody', { credential: sa(9), subjectAgents: ['0x' + 'b'.repeat(100_000)] });
+    expect(res.status).toBe(400);
+    expect(queried).toEqual([]);
+  });
+  it('/custody answers an address credential and a bytes32 digest credential', async () => {
+    for (const credential of [sa(9), '0x' + 'ab'.repeat(32)]) {
+      const res = await post('/custody', { credential, subjectAgents: [sa(1)] });
+      expect(res.status, credential).toBe(200);
+    }
+    expect(queried).toHaveLength(2);
+  });
 });
