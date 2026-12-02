@@ -36,7 +36,7 @@ mutating) through.
 | Town | Was (retired) | Now |
 | --- | --- | --- |
 | faithnet (34348) | `https://demo-discovery-mcp-faithnet.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://discovery-a2a.faithnet.io/kb/{query,retrieve}` (also `discovery-a2a.faithnet.town`) |
-| hopenet (34349) | — (no public reader) | `https://discovery-a2a.hopenet.town/kb/{query,retrieve}` |
+| hopenet (34349) | `https://hopechain-discovery-mcp.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://discovery-a2a.hopenet.town/kb/{query,retrieve}` |
 | Base Sepolia demo | `https://demo-discovery-mcp.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://demo-discovery-a2a.richardpedersen3.workers.dev/kb/{query,retrieve}` |
 
 The request and answer bodies are unchanged (the registry returns the reader's status and JSON as they are).
