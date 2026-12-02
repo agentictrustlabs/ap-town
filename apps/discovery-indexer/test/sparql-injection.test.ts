@@ -185,3 +185,20 @@ describe('the mutating routes are not open (audit P9-3)', () => {
     expect(callerRefusal({ INDEXER_TOKEN: 's3cret' }, 'Bearer s3cret')).toBeNull();
   });
 });
+
+describe('the bearer check is mounted on every mutating route (audit P9-3, fix-up)', () => {
+  it('/project, /shelf and /watch refuse without the token, and in every spelling a router would match', async () => {
+    const { default: worker } = await import('../src/worker.js');
+    const call = (path: string, env: Record<string, unknown>, auth?: string) =>
+      worker.fetch(new Request(`https://indexer.invalid${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) }, body: '{}' }), env as never, {} as never);
+    for (const path of ['/project', '/shelf', '/watch', '/watch?x=1']) {
+      expect((await call(path, {})).status, path).toBe(503);
+      expect((await call(path, { INDEXER_TOKEN: 's3cret' }, 'Bearer nope')).status, path).toBe(401);
+      expect((await call(path, { INDEXER_TOKEN: 's3cret' })).status, path).toBe(401);
+    }
+    // a spelling the router does not match reaches no handler at all
+    for (const path of ['/project/', '/Project', '//watch']) expect([401, 404, 503], path).toContain((await call(path, { INDEXER_TOKEN: 's3cret' }, 'Bearer nope')).status);
+    // the right bearer reaches the handler (here: its own 400 for an empty body)
+    expect((await call('/project', { INDEXER_TOKEN: 's3cret' }, 'Bearer s3cret')).status).toBe(400);
+  });
+});
