@@ -157,11 +157,12 @@ export { lit, iri, isIriRef };
 
 /** Every statement ONE agent projects, built only from the term constructors (iri/lit/num/term). Throws if any
  *  value is not expressible — the caller drops that agent alone. */
-function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; freshChildren: Array<[string, string]> } {
+function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; freshChildren: Array<[string, string]>; childNodes: Array<{ node: string; triples: string[] }> } {
   if (!Number.isInteger(n.chainId)) throw new Error('chainId is not an integer');
   const sIri = agentIri(n.chainId, n.smartAgent);
   const s = iri(sIri);
   const freshChildren: Array<[string, string]> = [];
+  const childNodes: Array<{ node: string; triples: string[] }> = [];
   const t = [`${s} a ${iri(CLASS.Agent)} .`, `${s} ${iri(PREDICATE.smartAgent)} ${lit(n.smartAgent)} .`];
   if (n.kindClass) t.push(`${s} a ${iri(n.kindClass)} .`); // agent-kind subclass, when declared on-chain
   if (n.derivedClass) t.push(`${s} a ${iri(n.derivedClass)} .`); // derived type (spec 346), when declared on-chain
@@ -186,15 +187,19 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
       if (f.childLink) freshChildren.push([f.childLink, s]);
       for (const c of f.children) {
         const ci = iri(c.iri);
-        t.push(`${s} ${iri(c.linkPredicate)} ${ci} .`, `${ci} a ${iri(c.type)} .`, `${ci} ${iri(PREDICATE.ofAgent)} ${s} .`);
+        // This agent's link and its own `ofAgent` belong to the agent; the child's facts belong to the child, which can
+        // be SHARED (a relationship edge has two endpoints) and so carries its own block stamp (fix-up 3).
+        t.push(`${s} ${iri(c.linkPredicate)} ${ci} .`, `${ci} ${iri(PREDICATE.ofAgent)} ${s} .`);
+        const ct = [`${ci} a ${iri(c.type)} .`, `${ci} ${iri(PREDICATE.blockNumber)} ${num(n.provenance.block)} .`];
         for (const [k, v] of Object.entries(c.data)) {
           if (!k.startsWith('http')) continue;
-          for (const item of Array.isArray(v) ? v : [v]) t.push(`${ci} ${iri(k)} ${term(item)} .`);
+          for (const item of Array.isArray(v) ? v : [v]) ct.push(`${ci} ${iri(k)} ${term(item)} .`);
         }
+        childNodes.push({ node: ci, triples: ct });
       }
     }
   }
-  return { subject: s, triples: t, freshChildren };
+  return { subject: s, triples: t, freshChildren, childNodes };
 }
 
 /** GraphDB / SPARQL 1.1 Update store (agentkg.io). Enabled when GRAPHDB_URL is set. Idempotent: each
@@ -250,6 +255,9 @@ export class SparqlGraphStore implements AboxStore {
           // runs only when the stamp passed — so the request applies whole or not at all. An equal block is the same
           // chain state (reads are pinned to it), so either write is right.
           const fresh = `FILTER NOT EXISTS { ${s} ${iri(PREDICATE.blockNumber)} ?seen FILTER(?seen > ${num(n.provenance.block)}) }`;
+          // The same rule for a child node, which another agent may also write (a relationship edge is shared by its two
+          // endpoints): the child's facts are replaced only by a write from the same or a later block (fix-up 3).
+          const childFresh = (c: string) => `FILTER NOT EXISTS { ${c} ${iri(PREDICATE.blockNumber)} ?cseen FILTER(?cseen > ${num(n.provenance.block)}) }`;
           stmts = [];
           // (a) Per child-link predicate whose read SUCCEEDED for this agent: clear its OLD child nodes (reachable via
           //     the link, while it still exists) + the links; both re-inserted below. A failed read (children
@@ -259,8 +267,13 @@ export class SparqlGraphStore implements AboxStore {
           //     its own `ofAgent` on it, so the other endpoint's `ofAgent` is never deleted here (fix-up 2).
           for (const link of new Set(built.freshChildren.map(([l]) => l))) {
             const lp = iri(link);
-            stmts.push(`DELETE { ?c ?p ?o } WHERE { ${s} ${lp} ?c . ?c ?p ?o FILTER(?p != ${iri(PREDICATE.ofAgent)} || ?o = ${s}) ${fresh} }`);
-            stmts.push(`DELETE { ${s} ${lp} ?c } WHERE { ${s} ${lp} ?c ${fresh} }`);
+            stmts.push(`DELETE { ?c ?p ?o } WHERE { ${s} ${lp} ?c . ?c ?p ?o FILTER(?p != ${iri(PREDICATE.ofAgent)} || ?o = ${s}) ${fresh} ${childFresh('?c')} }`);
+            stmts.push(`DELETE { ${s} ${lp} ?c } WHERE { ${s} ${lp} ?c ${fresh} ${childFresh('?c')} }`);
+          }
+          //     Each child this projection writes: its previous facts go first, whichever agent wrote them (every
+          //     endpoint's `ofAgent` stays), so a shared node never holds two versions of one fact.
+          for (const c of built.childNodes) {
+            stmts.push(`DELETE { ${c.node} ?p ?o } WHERE { ${c.node} ?p ?o FILTER(?p != ${iri(PREDICATE.ofAgent)}) ${fresh} ${childFresh(c.node)} }`);
           }
           // (b) Idempotent reset of the agent's OWN triples — PRESERVING every child link so a failed/absent read never
           //     orphans previously-indexed children (fresh ones were already cleared in (a)).
@@ -270,6 +283,7 @@ export class SparqlGraphStore implements AboxStore {
           const custody = (n.custodyTokens ?? []).map((t) => `${iri(custodyMemberIri(t as `0x${string}`))} a ${iri(CUSTODY_MEMBER_CLASS)} .`);
           const graphPart = custody.length ? `\nGRAPH ${iri(CUSTODY_GRAPH)} {\n${custody.join('\n')}\n}` : '';
           stmts.push(`INSERT {\n${built.triples.join('\n')}${graphPart}\n} WHERE { ${fresh} }`);
+          for (const c of built.childNodes) stmts.push(`INSERT {\n${c.triples.join('\n')}\n} WHERE { ${fresh} ${childFresh(c.node)} }`);
         } catch (e) {
           const error = String((e as Error)?.message ?? e).slice(0, 200);
           this.rejected.push({ smartAgent: sa, error });

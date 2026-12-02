@@ -55,6 +55,26 @@ describe('shared relationship data survives either endpoint\'s re-projection (fi
   });
 });
 
+describe('the shared relationship edge has its own freshness (fix-up 3)', () => {
+  it('an older endpoint write landing after a newer one does not regress the edge\'s status', async () => {
+    const g = new MiniGraph();
+    await write(g, [node(A, 10, [relFacet('active')])]);
+    await write(g, [node(A, 12, [relFacet('revoked')])]); // A sees the revocation at block 12
+    await write(g, [node(B, 10, [relFacet('active')])]); // B's projection, read at block 10, lands last
+    expect(g.objects(edgeIri, PREDICATE.edgeStatus)).toEqual(['revoked']);
+    expect(new Set(g.objects(edgeIri, PREDICATE.ofAgent))).toEqual(new Set([agentIri(CHAIN, A), agentIri(CHAIN, B)]));
+    expect(g.objects(agentIri(CHAIN, B), PREDICATE.hasRelationship)).toEqual([edgeIri]);
+  });
+
+  it('a newer endpoint write replaces the edge whole — never leaves two statuses', async () => {
+    const g = new MiniGraph();
+    await write(g, [node(A, 12, [relFacet('active')])]);
+    await write(g, [node(B, 14, [relFacet('revoked')])]); // B's first write of the shared edge, at a later block
+    expect(g.objects(edgeIri, PREDICATE.edgeStatus)).toEqual(['revoked']);
+    expect(new Set(g.objects(edgeIri, PREDICATE.ofAgent))).toEqual(new Set([agentIri(CHAIN, A), agentIri(CHAIN, B)]));
+  });
+});
+
 describe('an older projection never overwrites a newer one (audit P9-4, fix-up 2)', () => {
   it('a write read at block 10 that lands after one read at block 12 changes nothing', async () => {
     const g = new MiniGraph();
