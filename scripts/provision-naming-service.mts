@@ -22,9 +22,13 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { AgentAccountClient, buildExecuteBatchCallData, type ContractCall } from '@agenticprimitives/agent-account';
 import { buildDeclareAgentTypeCalls, buildTypedClaimCalls, generateClaimSecret, SUBREGISTRY_MIN_COMMIT_AGE_SECONDS, namehash, agentNameUniversalResolverAbi, agentProfileResolverTypeAbi } from '@agenticprimitives/agent-naming';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { publicError } from '../apps/naming/worker/errors';
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';
 const RPC = process.env.RPC_URL ?? '';
+// A failure is printed through `publicError`: viem's errors carry the request URL, and the RPC URL carries the chain
+// gateway's token (fix-up 4).
+process.on('uncaughtException', (e) => { console.error(`failed: ${publicError(e, { RPC_URL: RPC })}`); process.exit(1); });
 if (!RPC) throw new Error('RPC_URL (a chain-gateway URL with a write-capable token) is required');
 const CHAIN_ID = 34348;
 const KEY_FILE = '.townclerk-key.local.json';

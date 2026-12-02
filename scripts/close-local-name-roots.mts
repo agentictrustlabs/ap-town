@@ -24,6 +24,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { agentNameRegistryAbi, namehash } from '@agenticprimitives/agent-naming';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
 import { TOWNS } from '../packages/town-model/src/towns.generated';
+import { publicError } from '../apps/naming/worker/errors';
 
 const ZERO: Address = '0x0000000000000000000000000000000000000000';
 const arg = (name: string): string | null => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? process.argv[i + 1] ?? null : null; };
@@ -34,6 +35,9 @@ const town = TOWNS[townId];
 if (!town) throw new Error(`TOWN "${townId}" is not a town this build knows (${Object.keys(TOWNS).join(', ')})`);
 if (!town.chain.namesRootedAt) throw new Error(`${townId} is a ROOT (no chain.namesRootedAt) — its roots are the namespace's and are not closed by this script`);
 const rpc = process.env.RPC_URL ?? '';
+// A failure is printed through `publicError`: viem's errors carry the request URL, and the RPC URL carries the chain
+// gateway's token (fix-up 4).
+process.on('uncaughtException', (e) => { console.error(`failed: ${publicError(e, { RPC_URL: rpc })}`); process.exit(1); });
 if (!rpc) throw new Error('RPC_URL (a chain-gateway URL with a write-capable token) is required');
 const roots = (arg('roots') ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 if (!roots.length) throw new Error('--roots me,org,… is required (named explicitly, never defaulted)');
