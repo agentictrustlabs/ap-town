@@ -216,3 +216,33 @@ describe('the bearer check is mounted on every mutating route (audit P9-3, fix-u
     expect((await call('/project', { INDEXER_TOKEN: 's3cret' }, 'Bearer s3cret')).status).toBe(400);
   });
 });
+
+describe('one crawl deadline covers host resolution and the fetch (audit P9-11, fix-up 4)', () => {
+  const off = () => PROJECTORS.find((p) => p.kind === 'offerings')!;
+  const at = (resolveHost: (h: string) => Promise<string[]>) => off().project({ client: { readContract: async () => 'https://slow.example/a2a' }, nameResolver: '0x' + '00'.repeat(20), sa: SA, node: '0x' + '00'.repeat(32), chainId: 34348, outbound: { resolveHost, requireResolution: true } } as never);
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it('a resolver that never answers ends the crawl at the deadline, unknown and unfetched', async () => {
+    vi.useFakeTimers();
+    let fetched = false;
+    vi.stubGlobal('fetch', async () => { fetched = true; return new Response('{}', { status: 200 }); });
+    let settled = false;
+    const p = at(() => new Promise<string[]>(() => undefined)).then((f) => { settled = true; return f; });
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(settled).toBe(true);
+    expect((await p).present).toBe(false);
+    expect(fetched).toBe(false);
+  });
+
+  it('resolution that takes 4 s leaves the fetch 1 s, not a fresh 5 s', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', (_u: unknown, init?: RequestInit) => new Promise<Response>((_res, rej) => {
+      init?.signal?.addEventListener('abort', () => rej(new Error('aborted')));
+    }));
+    let settled = false;
+    const p = at(() => new Promise<string[]>((r) => setTimeout(() => r(['93.184.216.34']), 4_000))).then((f) => { settled = true; return f; });
+    await vi.advanceTimersByTimeAsync(5_050);
+    expect(settled).toBe(true);
+    expect((await p).present).toBe(false);
+  });
+});

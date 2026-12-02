@@ -391,9 +391,15 @@ const offerings: FacetProjector = {
     const a2a = (await client.readContract({ address: nameResolver, abi: NAME_ATTR_RESOLVER_ABI, functionName: 'getString', args: [node, pred('a2aEndpoint')] }).catch(() => '')) as string;
     if (!a2a) return unknown();
     const url = `${a2a.replace(/\/$/, '')}/offerings?view=public`;
+    // ONE deadline for the whole crawl, started before the host is resolved (audit P9-11, fix-up 4): the package's own
+    // timer starts only after its resolution step, so resolution and fetch are both bound to this signal as well.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new Error(`${url} did not answer within ${CRAWL_TIMEOUT_MS} ms`)), CRAWL_TIMEOUT_MS);
+    const resolveHost = outbound?.resolveHost;
+    const bounded = { ...outbound, ...(resolveHost ? { resolveHost: (h: string) => untilAborted(resolveHost(h), deadline.signal) } : {}) };
     try {
       // A record-derived URL: https only, no redirects, a deadline and a byte cap (P9-11) — the package's bounded fetch.
-      const { res, text } = await fetchTextBounded((u, i) => fetch(u, i), url, { headers: { accept: 'application/json' } }, { timeoutMs: CRAWL_TIMEOUT_MS, maxBytes: CARD_BYTES_MAX, ...outbound });
+      const { res, text } = await fetchTextBounded((u, i) => fetch(u, { ...i, signal: i?.signal ? AbortSignal.any([i.signal, deadline.signal]) : deadline.signal }), url, { headers: { accept: 'application/json' } }, { timeoutMs: CRAWL_TIMEOUT_MS, maxBytes: CARD_BYTES_MAX, ...bounded });
       if (!res.ok) return unknown(`crawl ${url} → HTTP ${res.status}`);
       const card = JSON.parse(text) as OfferingsCard;
       if (typeof card !== 'object' || card === null) return unknown(`crawl ${url} → card is not an object`);
@@ -447,10 +453,23 @@ const offerings: FacetProjector = {
       // freshness per link predicate rather than assuming hasOffering is the only one.
       return { kind: 'offerings', present: true, shapeIri: SHAPE.Offering, conforms: true, data: { [PREDICATE.sourceEndpoint]: a2a, [PREDICATE.observedAt]: observedAt }, children, childLink: PREDICATE.hasOffering };
     } catch (e) {
+      if (deadline.signal.aborted) return unknown(`crawl ${url} → did not answer within ${CRAWL_TIMEOUT_MS} ms`);
       return unknown(`crawl ${url} → ${String((e as Error)?.message ?? e)}`);
+    } finally {
+      clearTimeout(timer);
     }
   },
 };
+
+/** `p`, or a rejection as soon as `signal` aborts — whichever comes first. */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then((v) => { signal.removeEventListener('abort', onAbort); resolve(v); }, (e) => { signal.removeEventListener('abort', onAbort); reject(e); });
+  });
+}
 
 /** The projector registry — every PUBLIC source that relates to a Smart Agent (on-chain + the agent's own
  *  public A2A card, ADR-0040 amended). Extend here. */
