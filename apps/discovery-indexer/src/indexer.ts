@@ -409,8 +409,10 @@ export class DiscoveryIndexer {
   }
 
   /** `custodyNotReplaced` set ⇒ the run is NOT a success: the agents it wrote stand, the custody graph is the one before
-   *  it, and the next full run (or scripts/rebuild-custody.ts) completes the replacement (fix-up 5). */
-  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[]; custodyNotReplaced: string | null; refusedChildren: Array<{ smartAgent: string; reason: string }> }> {
+   *  it, and the next full run (or scripts/rebuild-custody.ts) completes the replacement (fix-up 5).
+   *  `snapshotNotWritten` set ⇒ the store replaces its whole content on flush (a snapshot file) and this run did not
+   *  observe everything, so nothing was written and the previous snapshot stands (audit R8-1). */
+  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[]; custodyNotReplaced: string | null; snapshotNotWritten: string | null; refusedChildren: Array<{ smartAgent: string; reason: string }> }> {
     const latest = await this.client.getBlockNumber();
     await this.requirePinnedReads(latest);
     const attestations = await this.prefetchAttestations(latest);
@@ -419,19 +421,30 @@ export class DiscoveryIndexer {
     for (const tld of this.cfg.tlds) await this.collect(namehash(tld), 1, Number(latest), attestations, acc, unread);
     const nodes = [...acc.values()];
     const custodyTokens = await this.scanCustody(latest, nodes.map((n) => n.smartAgent as Address));
+    const refusedChildren = this.refusedChildrenOf(nodes);
     // A node that could not be read may be an agent with custodians: the full replacement waits for a run that read them all.
     const custodyComplete = unread.length === 0 && this.lastCustodyScanComplete && (nodes.length === 0 || custodyTokens.length > 0);
+    const unreadReason = unread.length ? `${unread.length} name node(s) could not be read at block ${latest}` : null;
+    // Every reason this run did not observe everything, known BEFORE anything is written.
+    const incomplete = [
+      unreadReason,
+      custodyComplete || unreadReason ? null : `custody scan incomplete (${custodyTokens.length} tokens for ${nodes.length} agents)`,
+      refusedChildren.length ? `${refusedChildren.length} offering(s) refused, and a snapshot cannot keep what is indexed for them` : null,
+    ].filter((x): x is string => x !== null);
+    if (this.store.replacesWhole && incomplete.length) {
+      const snapshotNotWritten = `snapshot not written: ${incomplete.join('; ')}`;
+      console.warn(`[agent-indexer] ${snapshotNotWritten} — the previous snapshot stands. Fix the cause and re-run.`);
+      return { count: 0, registered: 0, custodyTokens: custodyTokens.length, nodes: [], rejected: [], unwritten: [], custodyNotReplaced: null, snapshotNotWritten, refusedChildren };
+    }
     if (!custodyComplete) {
       console.warn(`[agent-indexer] custody scan INCOMPLETE (${custodyTokens.length} tokens for ${nodes.length} agents) — existing custody graph PRESERVED, not replaced. Fix the RPC and re-run (scripts/rebuild-custody.ts).`);
     }
     await this.store.upsert(nodes);
     if (custodyComplete) await this.store.setCustodyTokens(custodyTokens, latest);
     await this.store.flush();
-    const notReplaced = unread.length
-      ? `custody graph not replaced: ${unread.length} name node(s) could not be read at block ${latest}`
-      : (this.store.custodyNotReplaced ?? null);
+    const notReplaced = unreadReason ? `custody graph not replaced: ${unreadReason}` : (this.store.custodyNotReplaced ?? null);
     if (notReplaced) console.warn(`[agent-indexer] ${notReplaced} — existing custody graph PRESERVED. Re-run (or scripts/rebuild-custody.ts) to complete it.`);
     const { written, rejected, unwritten } = this.flushOutcome(nodes);
-    return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten, custodyNotReplaced: notReplaced, refusedChildren: this.refusedChildrenOf(nodes) };
+    return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten, custodyNotReplaced: notReplaced, snapshotNotWritten: null, refusedChildren };
   }
 }

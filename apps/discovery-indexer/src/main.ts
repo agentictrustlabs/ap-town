@@ -68,7 +68,7 @@ console.log(`[agent-indexer] projectors: ${PROJECTORS.map((p) => p.kind).join(',
 
 const t0 = Date.now();
 // A failure is printed through `publicError`: viem's errors carry the request URL, and the RPC URLs carry a token.
-const { count, registered, custodyTokens, nodes, rejected, unwritten, custodyNotReplaced, refusedChildren } = await new DiscoveryIndexer(cfg, store).run().catch((e: unknown) => {
+const { count, registered, custodyTokens, nodes, rejected, unwritten, custodyNotReplaced, snapshotNotWritten, refusedChildren } = await new DiscoveryIndexer(cfg, store).run().catch((e: unknown) => {
   console.error('[agent-indexer] failed:', publicError(e, [cfg.rpcUrl, cfg.logsRpcUrl, process.env.GRAPHDB_URL]));
   return process.exit(1);
 });
@@ -82,6 +82,10 @@ if (rejected.length || unwritten.length) {
 if (refusedChildren.length) {
   console.log(`[agent-indexer] ${refusedChildren.length} offering(s) refused (past a bound; what is indexed for each is kept):`);
   for (const r of refusedChildren) console.log(`  ${r.smartAgent}  ${r.reason}`);
+}
+if (snapshotNotWritten) {
+  console.log(`[agent-indexer] NOT written: ${snapshotNotWritten} — the previous snapshot stands; fix the cause and re-run`);
+  process.exitCode = 1;
 }
 if (custodyNotReplaced) {
   console.log(`[agent-indexer] NOT complete: ${custodyNotReplaced} — re-run (or scripts/rebuild-custody.ts) to replace it`);

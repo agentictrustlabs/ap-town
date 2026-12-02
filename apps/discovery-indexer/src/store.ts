@@ -89,6 +89,9 @@ export interface AboxStore {
   readonly superseded?: ReadonlyArray<{ smartAgent: string; error: string }>;
   /** After `flush`: why a requested full custody replacement was not made, or null/absent when it was (or none was asked). */
   readonly custodyNotReplaced?: string | null;
+  /** True when `flush` replaces EVERYTHING the store holds (a snapshot file): it can keep nothing it was not given, so a
+   *  full run writes to it only when the run observed everything (audit R8-1). */
+  readonly replacesWhole?: boolean;
 }
 
 const FACET_PRED: Record<string, string> = {
@@ -128,6 +131,7 @@ function nodeToJsonLd(n: AgentNode) {
 
 /** JSON-LD file store — the zero-infra default. */
 export class JsonLdFileStore implements AboxStore {
+  readonly replacesWhole = true;
   private nodes = new Map<string, AgentNode>();
   private custody: string[] = [];
   constructor(private path: string) {}
