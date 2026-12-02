@@ -3,7 +3,7 @@
 // wrapped form — the wire (gateway.svc → this key, pinned to harness.ask, custodian-signed) beside the key's
 // signature. The receiver verifies the wire on chain per request; revoking it kills the gateway everywhere.
 import { wrapSessionSignature, type DelegationWireV1 } from '@agenticprimitives/a2a';
-import { callerAssertionDigest, requestBodyHash, sessionAuthorizationHeader, type CallerAssertionV1 } from '@agenticprimitives/a2a/standard';
+import { callerAssertionDigest, requestBodyHash, sessionAuthorizationHeader, fetchTextBounded, OUTBOUND_CARD_MAX_BYTES, OUTBOUND_REPLY_MAX_BYTES, type CallerAssertionV1 } from '@agenticprimitives/a2a/standard';
 import type { TaskV1, MessageV1, AgentCardV1 } from '@agenticprimitives/a2a/standard';
 import { sign as signRaw } from 'viem/accounts';
 import type { Hex } from 'viem';
@@ -18,14 +18,18 @@ export interface TranslatedTask {
   needs?: 'input' | 'authority'; runRef?: string;
 }
 
+/** A target may run a whole turn before it answers SendMessage; the card read keeps the package's shorter default. */
+const RPC_TIMEOUT_MS = 60_000;
+
 export const sha256Hex = async (text: string): Promise<string> => `0x${[...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 
 /** The card at a URL, its digest, and its A2A 1.x JSON-RPC endpoint (null when it publishes none). */
 export async function fetchCard(cardUrl: string, fetchImpl: typeof fetch = fetch): Promise<{ ok: true; card: AgentCardV1 & { protocolVersion?: string }; digest: string; endpoint: string | null } | { ok: false; refused: string }> {
+  // A URL a registry record named (audit P9-11): https only, no redirect followed, a deadline and a byte cap.
   let res: Response;
-  try { res = await fetchImpl(cardUrl, { headers: { accept: 'application/json' } }); } catch (e) { return { ok: false, refused: `the card at ${cardUrl} could not be read: ${e instanceof Error ? e.message : String(e)}` }; }
+  let text: string;
+  try { ({ res, text } = await fetchTextBounded((u, i) => fetchImpl(u, i), cardUrl, { headers: { accept: 'application/json' } }, { maxBytes: OUTBOUND_CARD_MAX_BYTES })); } catch (e) { return { ok: false, refused: `the card at ${cardUrl} could not be read: ${e instanceof Error ? e.message : String(e)}` }; }
   if (!res.ok) return { ok: false, refused: `the card at ${cardUrl} answered ${res.status}` };
-  const text = await res.text();
   let card: AgentCardV1 & { protocolVersion?: string };
   try { card = JSON.parse(text); } catch { return { ok: false, refused: `the card at ${cardUrl} is not JSON` }; }
   const top = /^1\./.test(String(card.protocolVersion ?? ''));
@@ -59,9 +63,11 @@ export async function getTask(id: GatewayIdentity, endpoint: string, taskId: str
 
 async function rpc(id: GatewayIdentity, endpoint: string, raw: string, fetchImpl: typeof fetch, extra: Record<string, string> = {}): Promise<{ ok: true; task: TaskV1 } | { ok: false; refused: string; status?: number }> {
   let res: Response;
+  let text: string;
   // Spec 390 W2 — W3C Trace Context rides beside the signed caller assertion: correlation, never part of what is signed or admitted.
-  try { res = await fetchImpl(endpoint, { method: 'POST', headers: { ...(await signedHeaders(id, endpoint, raw)), ...extra }, body: raw }); } catch (e) { return { ok: false, refused: `could not reach ${endpoint}: ${e instanceof Error ? e.message : String(e)}` }; }
-  const body = (await res.json().catch(() => null)) as { result?: { task?: TaskV1 }; error?: { code: number; message: string } } | null;
+  // The endpoint is the card's word: the same bounded fetch as the card (P9-11), with the reply's byte cap.
+  try { ({ res, text } = await fetchTextBounded((u, i) => fetchImpl(u, i), endpoint, { method: 'POST', headers: { ...(await signedHeaders(id, endpoint, raw)), ...extra }, body: raw }, { maxBytes: OUTBOUND_REPLY_MAX_BYTES, timeoutMs: RPC_TIMEOUT_MS })); } catch (e) { return { ok: false, refused: `could not reach ${endpoint}: ${e instanceof Error ? e.message : String(e)}` }; }
+  const body = ((): unknown => { try { return JSON.parse(text); } catch { return null; } })() as { result?: { task?: TaskV1 }; error?: { code: number; message: string } } | null;
   if (!body) return { ok: false, refused: `${endpoint} answered ${res.status} with no JSON-RPC body`, status: res.status };
   if (body.error) return { ok: false, refused: `${endpoint} answered ${body.error.code}: ${body.error.message}`, status: res.status };
   const task = body.result?.task ?? (body.result as unknown as TaskV1 | undefined);
