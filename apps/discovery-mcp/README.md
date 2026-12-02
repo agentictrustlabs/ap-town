@@ -29,8 +29,9 @@ Reached by service binding only (audit P9-3): the registry (`demo-discovery-a2a*
 This reader keeps **no public hostname**. Its two public reads — `POST /kb/query` (read-only SPARQL, the browser /
 admin surface) and `POST /kb/retrieve` (spec 413 passages) — are served by the **registry** as a read-only
 pass-through over its `MCP` service binding. The reader still runs the guard, the result cap and its own deadline
-on every such request; the registry forwards only `{query}` / `{query, topK, topics}`, bounds the body at 32 KiB,
-gives up after 16 s (504), and passes no other route (`/kb/construct`, `/lookup`, `/custody`'s raw form, anything
+on every such request; the registry forwards only `{query}` / `{query, topK, topics}`, bounds the request body at
+**256 KiB** (262,144 bytes; a larger body is answered `413` with the cap in the error, before the reader is called — a
+deliberate bound, so a very large `VALUES` query must be split), gives up after 16 s (504), and passes no other route (`/kb/construct`, `/lookup`, `/custody`'s raw form, anything
 mutating) through.
 
 | Town | Was (retired) | Now |

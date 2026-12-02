@@ -809,9 +809,10 @@ app.post('/custody', async (c) => {
 // vocabulary, LIMIT lowered to its cap, its own 15 s query deadline) and runs on every request that arrives this way —
 // one guard, in the one place every caller reaches, rather than a second copy here that could drift from it. Only the
 // fields a read takes are forwarded; the reader's status and answer come back as they are.
-/** Largest request body a pass-through reads. The reader sets no bound of its own on a query's text, and a valid
- *  aggregate query (a few hundred `VALUES` IRIs) passes 32 KiB, so the bound is 256 KiB: a pass-through never refuses
- *  a query the reader would answer (fix-up 7). The deadline below bounds the time the upload may take. */
+/** Largest request body a pass-through reads: 256 KiB. The reader sets no bound of its own on a query's text, and a valid
+ *  aggregate query (a few hundred `VALUES` IRIs) passes 32 KiB, so the bound sits well above that (fix-up 7). A body
+ *  over it is refused 413 with the cap named — a deliberate bound, accepted as such (R8-3); it is stated in the README.
+ *  The deadline below bounds the time the upload may take. */
 const KB_BODY_MAX_BYTES = 256 * 1024;
 /** A little over the reader's own 15 s query deadline, so the reader's answer (or its refusal) arrives first. */
 const KB_DEADLINE_MS = 16_000;
@@ -849,7 +850,7 @@ async function kbPassThrough(c: { env: Env; req: { raw: Request }; json: (b: unk
   const body = await readBodyBounded(c.req.raw, KB_BODY_MAX_BYTES, deadline.signal);
   if ('refused' in body) {
     return body.refused === 413
-      ? c.json({ ok: false, error: `request body over ${KB_BODY_MAX_BYTES} bytes` }, 413)
+      ? c.json({ ok: false, error: `request body over the pass-through's cap of ${KB_BODY_MAX_BYTES} bytes (256 KiB); split the query`, maxBodyBytes: KB_BODY_MAX_BYTES }, 413)
       : c.json({ ok: false, error: 'the request body did not arrive in time' }, 504);
   }
   let parsed: unknown;

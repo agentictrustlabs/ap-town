@@ -56,7 +56,12 @@ describe('the registry passes the two public KB reads through to the private rea
   });
 
   it('refuses an oversize body or a missing query before calling the reader', async () => {
-    expect((await post('/kb/query', { query: 'SELECT * WHERE { ?s ?p ?o } #' + 'x'.repeat(300_000) })).status).toBe(413);
+    const big = await post('/kb/query', { query: 'SELECT * WHERE { ?s ?p ?o } #' + 'x'.repeat(300_000) });
+    expect(big.status).toBe(413);
+    // The cap is a deliberate bound (R8-3, accepted): the refusal names it.
+    const refusal = (await big.json()) as { error: string; maxBodyBytes: number };
+    expect(refusal.maxBodyBytes).toBe(262_144);
+    expect(refusal.error).toMatch(/cap of 262144 bytes \(256 KiB\)/);
     expect((await post('/kb/query', { query: '' })).status).toBe(400);
     expect((await post('/kb/retrieve', 'not json')).status).toBe(400);
     expect(bindingCalls).toEqual([]);
