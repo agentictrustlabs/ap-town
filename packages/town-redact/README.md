@@ -14,20 +14,30 @@ It removes secrets **this process was configured with** from **this process's ow
 - the HTTP Basic base64 of a configured user/password pair (`X_USER` + `X_PASSWORD`, or a URL's userinfo).
 
 Matching is **exact**. A value that shares a prefix with a secret, or a configured URL's public parts (scheme, host,
-path, ordinary query values), are never changed. A response body is matched byte for byte as it streams, whatever its
-content type. A header whose name contains a secret is dropped. The status text is redacted. A body that fails while
+path, ordinary query values), are never changed. A text response body (by its content type) is matched byte for byte
+**as it streams**: each chunk leaves as soon as it is scanned, holding back at most the bytes that could still begin a
+registered secret form (fewer than the longest one), so a secret split across chunks is still caught. Because whether
+anything will be replaced is known only at the end of the body, after the headers have left, a text body leaves
+**without `Content-Length`** (fix-up 8, R8-5; fix-up 7 buffered the whole body to keep it). A body that is not text by
+its content type passes through untouched, `Content-Length` kept. A header whose name contains a secret is dropped. The status text is redacted. A body that fails while
 streaming surfaces as a redacted error.
 
 ## What counts as a configured secret
 
 A secret must be **registered**, either by name pattern or explicitly:
 
-- **By name**: any configuration value whose name matches `TOKEN | SECRET | PASSWORD | PASSWD | PRIVATE | CREDENTIAL |
-  API_KEY | _KEY | AUTH | COOKIE | WIRE | MNEMONIC | SEED`, and not `PUBLIC`.
-- **Inside JSON configuration**: a string under a key matching that pattern, at any depth. For example,
+- **By name**: any configuration value whose name has one of these as a **whole word** — `token(s)`, `secret(s)`,
+  `password(s)`, `passwd`, `credential(s)`, `key(s)`, `apikey`, `auth`, `authorization`, `bearer`, `private`,
+  `cookie(s)`, `wire`, `mnemonic`, `seed` — and no word `public`. Words are split at every non-alphanumeric character
+  and at a lower-to-upper case change (`GRAPHDB_PASSWORD`, `apiKey`). Never a substring: `AUTHOR`, `AUTHORITY`,
+  `KEYWORD`, `TOKENIZER`, `PASSPORT`, `SIGNAL`, `SECRETARY` are not secrets (fix-up 8, R8-4).
+- **Inside JSON configuration**: a string under a key with such a word, at any depth. For example,
   `CLOUDFLARE_ACCOUNTS = [{"token": …}]` registers the token.
-- **Inside a configured URL**: the password, and a query value under a credential parameter (`k`, `key`, `token`,
-  `apikey`, `sig`, …) or a secret-shaped name. Nothing else in it: the host, the path and every other query value are
+- **Inside a configured URL**: the password, and a query value under a credential parameter: one with a secret word
+  above, or whose **whole** name (any case, `_` / `-` / camelCase alike) is `k`, `pass`, `pwd`, `sig`, `signature`,
+  `api_key` or `access_token`. These short names count only as a whole query-parameter name — as a word `k` would
+  catch `TOP_K`, as a configuration name `PWD` is the shell's working directory, and `…_SIGNATURE_VALIDATOR` is a
+  public contract address. `?author=alice-smith` is public. Nothing else in it: the host, the path and every other query value are
   public, however they look. Registration never goes by a value's shape — a shape rule registered a public portal slug
   and changed a redirect (fix-up 7).
 - **Explicitly**: `addRedactionConfig(...)` in a script, for configuration read from somewhere other than the
@@ -61,11 +71,15 @@ the configuration names the source reads or `wrangler.toml` declares:
 | discovery-indexer | `GRAPHDB_GDB_TOKEN`, `GRAPHDB_PASSWORD`, `GRAPHDB_TOKEN`, `INDEXER_TOKEN` | `GRAPHDB_URL`, `GRAPHDB_QUERY_URL`, `RPC_URL`, `LOGS_RPC_URL` |
 | discovery-mcp | `GRAPHDB_PASSWORD`, `GRAPHDB_TOKEN` | `GRAPHDB_QUERY_URL` |
 | discovery-web | — | `PORTAL_FIND` |
-| inference | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `INFERENCE_SIGNER_KEY`, `TOWN_OPS_TOKEN` | `VAULT_URL` |
+| inference | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `INFERENCE_SIGNER_KEY`, `OPENAI_COMPAT_KEYS` (fix-up 8), `TOWN_OPS_TOKEN` | `VAULT_URL` |
 | naming | — | `RPC_URL` |
 | registry | — | `A2A_PUBLIC_ORIGIN`, `CATALOG_CARDS`, `MCP_URL` |
 | town-agent | `AP_TOWN_SECRETS`, `CONTEXT_AGENT_CREDENTIALS`, `…_2`, `…_3`, `…_4`, `ESTATE_HEARTBEAT_TOKENS`, `TOWN_OPS_TOKEN`, `TOWN_SIGNER_KEY` | `FEDERATION_RPC_URL`, `PUBLIC_ORIGIN`, `RPC_URL`, `VAULT_URL` |
 | town-mcp | `AZURE_CLIENT_SECRET`, `GRAPHDB_MONITOR_TOKEN`, `TOWN_OPS_TOKEN`, `VERCEL_TOKEN` | — |
+
+Fix-up 8's whole-word rule classifies every configuration name the source reads exactly as before, with one
+addition: inference's `OPENAI_COMPAT_KEYS` (JSON origin → key) is now registered whole (`keys` is a word; the old
+pattern needed `_KEY` followed by `_` or the end).
 
 No `[vars]` entry in any `wrangler.toml` has a secret-shaped name, so no public configuration value is registered whole.
 A JSON-valued configuration (`AP_TOWN_SECRETS`, `CONTEXT_AGENT_CREDENTIALS…`) also registers each string under a

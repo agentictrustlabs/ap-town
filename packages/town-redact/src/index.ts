@@ -6,8 +6,8 @@
 // its JSON-escaped form, and the HTTP Basic base64 of a configured user/password pair. Matching is EXACT: a public value
 // that merely shares a prefix with a secret, or a configured URL's public parts, are never changed.
 //
-// What is a configured secret: a value whose configuration NAME matches the secret pattern below (`…TOKEN`,
-// `…PASSWORD`, `…_KEY`, …, not `…PUBLIC…`); a string under such a name inside a JSON-valued configuration
+// What is a configured secret: a value whose configuration NAME has a secret word below as a whole word (`…_TOKEN`,
+// `…_PASSWORD`, `…_KEY`, …, not `…_PUBLIC_…`; never a substring — `AUTHOR` is not `AUTH`); a string under such a name inside a JSON-valued configuration
 // (`CLOUDFLARE_ACCOUNTS = [{"token": …}]`); a configured URL's password and a query value under a credential-shaped
 // parameter (`k`, `token`, `sig`, …); and anything a script registers with `addRedactionConfig`. Registration is by
 // STRUCTURE and NAME only, never by how a value looks: a configured URL's host, path and other query values are public
@@ -17,11 +17,27 @@
 // splits, hashes or truncates it) — only the exact forms above are recognised. A secret the process did not get from
 // its configuration, and did not register, is unknown here and is not touched.
 
-/** A configuration name whose value is itself a secret. `PUBLIC` names (a public key) are not. */
-const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|(^|_)KEY($|_)|AUTH|COOKIE|WIRE|MNEMONIC|SEED/i;
-const PUBLIC_NAME = /PUBLIC/i;
-/** A URL query parameter whose value is a credential (`?k=` is the chain gateway's token). */
-const SECRET_PARAM = /^(k|key|apikey|api_key|token|access_token|auth|sig|signature|secret|password|pass|pwd)$/i;
+/** The words of a name: split at every character that is not a letter or digit and at a lower-to-upper case change,
+ *  lowercased (`GRAPHDB_PASSWORD` → graphdb, password; `apiKey` → api, key; `X-Auth-Token` → x, auth, token). */
+function nameWords(name: string): string[] {
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+/** A configuration name whose value is itself a secret has one of these as a WHOLE WORD (never a substring: `author`,
+ *  `authority`, `keyword`, `tokenizer`, `secretary` are not secrets — audit R8-4). A `public` word overrides it. */
+const SECRET_WORDS = new Set([
+  'token', 'tokens', 'secret', 'secrets', 'password', 'passwords', 'passwd', 'credential', 'credentials',
+  'key', 'keys', 'apikey', 'auth', 'authorization', 'bearer', 'private', 'cookie', 'cookies',
+  'wire', 'mnemonic', 'seed',
+]);
+/** A URL query parameter is a credential when one of its words is a secret word, or when its WHOLE name (words joined
+ *  by `_`, so `api-key`, `apiKey`, `API_KEY` are one name) is one of these. These are whole-name only, and only for
+ *  query parameters: as a word `k` would catch `TOP_K`; as a configuration name `PWD` is the shell's working directory
+ *  and `…_SIGNATURE_VALIDATOR` is a public contract address. */
+const SECRET_PARAM_NAMES = new Set(['k', 'pass', 'pwd', 'sig', 'signature', 'api_key', 'access_token']);
+export function isSecretParam(name: string): boolean {
+  const w = nameWords(name);
+  return SECRET_PARAM_NAMES.has(w.join('_')) || (w.some((x) => SECRET_WORDS.has(x)) && !w.includes('public'));
+}
 const URL_VALUE = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
 /** Shorter values are not treated as needles: replacing a 3-letter value everywhere would mangle ordinary text, and a
  *  credential that short is not one. */
@@ -36,7 +52,8 @@ export interface Redactor {
 
 /** Whether a configuration NAME registers its whole value as a secret. */
 export function isSecretName(name: string): boolean {
-  return SECRET_NAME.test(name) && !PUBLIC_NAME.test(name);
+  const w = nameWords(name);
+  return w.some((x) => SECRET_WORDS.has(x)) && !w.includes('public');
 }
 
 /** A secret and its exact encoded forms: URL-encoded, URL-decoded, JSON-escaped (and the JSON form of each). */
@@ -66,7 +83,7 @@ function urlNeedles(out: Map<string, string>, raw: string): void {
     if (at < 0) continue;
     const name = safeDecode(pair.slice(0, at));
     const v = pair.slice(at + 1);
-    if (v && (SECRET_PARAM.test(name) || isSecretName(name))) addVariants(out, v);
+    if (v && isSecretParam(name)) addVariants(out, v);
   }
 }
 
@@ -194,17 +211,16 @@ const TEXTUAL = /^(text\/|multipart\/|image\/svg\+xml|application\/(json|[\w.+-]
 export function isTextual(contentType: string | null): boolean {
   return !contentType?.trim() || TEXTUAL.test(contentType.trim());
 }
-/** Largest text body with a declared length that is read whole, so its `Content-Length` can be kept (fix-up 7). */
-const WHOLE_TEXT_MAX = 16 * 1024 * 1024;
-
 /**
  * A response as it may leave: status text and every header value redacted, a header whose NAME carries a secret
  * dropped. The body:
  *  - not text by its content type (an image, a font, an archive): passed through untouched, `Content-Length` kept;
- *  - text with a declared length (up to 16 MiB) and no content coding: read whole and matched by its exact UTF-8
- *    bytes; unchanged, the original bytes leave with their `Content-Length`; changed, with the new length;
- *  - any other text (a stream, an event stream, a coded or larger body): passed through a byte-level redactor as it
- *    streams, nothing buffered beyond a possible partial match, `Content-Length` dropped.
+ *  - text: passed through the byte-level redactor AS IT STREAMS (audit R8-5) — each chunk leaves as soon as it is
+ *    scanned, holding back at most the bytes that could still begin a registered secret form (fewer than the longest
+ *    form), so a secret split across chunks is still caught and nothing else waits for the end of the body.
+ *    `Content-Length` is DROPPED: whether anything will be replaced is known only at the end of the body, after the
+ *    headers have left, so keeping the header would mean buffering the whole body first. Fix-up 7 buffered a text
+ *    body with a declared length to keep the header; that delayed every byte of a large bundle until its last chunk.
  * A failure reading the upstream body surfaces as a redacted error.
  */
 export async function redactResponse(res: Response, r: Redactor): Promise<Response> {
@@ -224,22 +240,6 @@ export async function redactResponse(res: Response, r: Redactor): Promise<Respon
   if (statusText !== res.statusText) changed = true;
   if (!res.body || !isTextual(res.headers.get('content-type'))) {
     return changed ? new Response(res.body, { status: res.status, statusText, headers }) : res;
-  }
-  const declared = res.headers.get('content-length');
-  const coding = res.headers.get('content-encoding');
-  if (declared !== null && Number(declared) <= WHOLE_TEXT_MAX && (!coding || /^identity$/i.test(coding.trim()))) {
-    let bytes: Uint8Array;
-    try { bytes = new Uint8Array(await res.arrayBuffer()); } catch (e) { throw redactError(e, r); }
-    // A needle's UTF-8 bytes decode to the needle wherever they stand (a needle never begins with a continuation byte),
-    // so finding none in the decoded text means the bytes hold none.
-    const text = new TextDecoder().decode(bytes);
-    if (!r.needles.some(([n]) => text.includes(n))) {
-      headers.set('content-length', String(bytes.byteLength));
-      return new Response(bytes, { status: res.status, statusText, headers });
-    }
-    const out = new Uint8Array(await new Response(redactStream(new Response(bytes).body!, r)).arrayBuffer());
-    headers.set('content-length', String(out.byteLength));
-    return new Response(out, { status: res.status, statusText, headers });
   }
   headers.delete('content-length');
   return new Response(redactStream(res.body, r), { status: res.status, statusText, headers });

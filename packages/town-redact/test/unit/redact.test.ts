@@ -105,18 +105,17 @@ describe('a public asset leaves as it came (fix-up 7, regression R7-7)', () => {
     expect(res.headers.get('etag')).toBe('"v1"');
     expect(res.body).toBe(body);
   });
-  it('a text asset where nothing matches keeps its Content-Length and bytes', async () => {
+  it('a text asset where nothing matches keeps its bytes; it streams, so Content-Length is dropped (fix-up 8, R8-5)', async () => {
     const js = 'console.log("public bundle");\n'.repeat(100_000);
     const res = await naming(() => new Response(js, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'content-length': String(new TextEncoder().encode(js).byteLength) } }));
-    expect(res.headers.get('content-length')).toBe(String(new TextEncoder().encode(js).byteLength));
+    expect(res.headers.get('content-length')).toBeNull();
     expect(await res.text()).toBe(js);
   });
-  it('a text body that does carry a configured secret is redacted, with its new length', async () => {
+  it('a text body that does carry a configured secret is redacted as it streams', async () => {
     const text = 'see https://rpc.town.example/?k=GATEWAYtoken0042xyz now';
     const res = await redactResponse(new Response(text, { headers: { 'content-type': 'application/json', 'content-length': String(text.length) } }), redactorFor(env));
-    const out = await res.text();
-    expect(out).toBe('see https://rpc.town.example/?k=[redacted] now');
-    expect(res.headers.get('content-length')).toBe(String(out.length));
+    expect(await res.text()).toBe('see https://rpc.town.example/?k=[redacted] now');
+    expect(res.headers.get('content-length')).toBeNull();
   });
 });
 
