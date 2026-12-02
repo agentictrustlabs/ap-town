@@ -20,7 +20,7 @@ service. Admin operations route through the custodian, not ambient operator keys
 ## Run / deploy
 ```bash
 pnpm --filter @ap-town/discovery-mcp dev      # local (port 8790)
-pnpm --filter @ap-town/discovery-mcp deploy   # → workers.dev
+pnpm --filter @ap-town/discovery-mcp deploy   # no public hostname (workers_dev = false): reached by service binding
 wrangler secret put GRAPHDB_USER ; wrangler secret put GRAPHDB_PASSWORD
 ```
-Live: https://demo-discovery-mcp.richardpedersen3.workers.dev
+Reached by service binding only (audit P9-3): the registry (`demo-discovery-a2a*`) binds it as `MCP`; the workers.dev URL is retired.
