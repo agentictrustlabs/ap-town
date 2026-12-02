@@ -14,6 +14,6 @@ FILE="$APP_DIR/.secrets.$ENV_NAME"
 while IFS='=' read -r name value; do
   [ -z "$name" ] && continue
   case "$name" in \#*) continue ;; esac
-  printf '%s' "$value" | (cd "$APP_DIR" && npx wrangler secret put "$name" --env "$ENV_NAME") >/dev/null
+  printf '%s' "$value" | (cd "$APP_DIR" && pnpm exec wrangler secret put "$name" --env "$ENV_NAME") >/dev/null
   echo "set $name for $ENV_NAME ($APP_DIR)"
 done < "$FILE"
