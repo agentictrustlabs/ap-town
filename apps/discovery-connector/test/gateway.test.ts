@@ -126,3 +126,21 @@ describe('spec 387 — the AP gateway', () => {
     expect(sent.params.message.parts.find((p) => p.data)?.data).toEqual({ id: 'pauls-transformation-in-christ' });
   });
 });
+
+describe('inspection names the card and endpoint by host and path only (fix-up 5)', () => {
+  it('a handle whose card and endpoint URLs carry query keys and userinfo: none of it in the result or the log', async () => {
+    const { mintHandle: mint } = await import('../src/gateway/handle.js');
+    const { vi } = await import('vitest');
+    const cardUrl = 'https://u:PWDinCARD@cards.example/x/agent-card.json?token=QSECRETcard';
+    const endpoint = 'https://edge.example/api/a2a/x?k=QSECRETendpoint';
+    const card = { ...CARD, supportedInterfaces: [{ url: endpoint, protocolBinding: 'JSONRPC', protocolVersion: '1.0' }] };
+    const target = await mint(SECRET, { anchor: TARGET, name: 'x', cardUrl, endpoint, cardDigest: '0x1', registry: 'r' });
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logged.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')); });
+    const out = await inspectAgent(env, { target }, (async () => new Response(JSON.stringify(card), { headers: { 'content-type': 'application/json' } })) as typeof fetch);
+    spy.mockRestore();
+    const text = JSON.stringify(out) + logged.join('\n');
+    expect(text).toContain('cards.example/x/agent-card.json');
+    expect(text).not.toMatch(/QSECRET|PWDinCARD/);
+  });
+});
