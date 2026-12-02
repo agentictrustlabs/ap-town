@@ -8,7 +8,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { kbSchema } from './kb-schema.js';
 import { retrievePassages } from './retrieve.js';
-import { searchAgents, searchAgentsPage, lookupAgents, getAgent, getOfferings, getTrustFabric, listNames, listAgentsByContext, describeTerm, listShapes, checkCustody, runKbQuery, runKbConstruct, getFacets, SEARCH_MAX_LIMIT, type Env } from './graphdb.js';
+import { searchAgents, searchAgentsPage, lookupAgents, getAgent, getOfferings, getTrustFabric, listNames, listAgentsByContext, describeTerm, listShapes, checkCustody, runKbQuery, runKbConstruct, getFacets, SEARCH_MAX_LIMIT, InputBoundError, type Env } from './graphdb.js';
 
 const app = new Hono<{ Bindings: Env }>();
 app.use('*', cors());
@@ -86,7 +86,7 @@ app.post('/lookup', async (c) => {
   try {
     const results = await lookupAgents(c.env, agents);
     return c.json({ ok: true, requested: agents.length, returned: results.length, truncated: false, results });
-  } catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
+  } catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, e instanceof InputBoundError ? 400 : 502); }
 });
 
 // Every named agent, most-recently-registered first (apnam:registeredAt off AgentNameRegistry storage).
@@ -144,11 +144,11 @@ app.get('/trust', async (c) => {
 // the on-chain identifier the viewer presents for THEMSELVES; we never store the request.
 app.post('/custody', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { subjectAgents?: unknown; credential?: unknown };
-  const sas = Array.isArray(body.subjectAgents) ? body.subjectAgents.filter((x): x is string => typeof x === 'string').slice(0, 500) : [];
+  const sas = Array.isArray(body.subjectAgents) ? body.subjectAgents.filter((x): x is string => typeof x === 'string') : [];
   const credential = typeof body.credential === 'string' ? body.credential : '';
   if (!credential || !sas.length) return c.json({ ok: false, error: 'subjectAgents[] and credential required' }, 400);
   try { return c.json({ ok: true, results: await checkCustody(c.env, sas, credential) }); }
-  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
+  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, e instanceof InputBoundError ? 400 : 502); }
 });
 
 // Ontology-aware: the KB carries the agentic-trust ontology (T-box + C-box SHACL), so the MCP can define
@@ -258,7 +258,7 @@ app.post('/mcp', async (c) => {
         return fail(-32601, `method not found: ${req.method}`);
     }
   } catch (e) {
-    return fail(-32603, String((e as Error).message));
+    return fail(e instanceof InputBoundError ? -32602 : -32603, String((e as Error).message));
   }
 });
 

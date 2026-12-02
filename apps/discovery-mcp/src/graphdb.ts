@@ -233,7 +233,17 @@ async function custodyToken(credential: string, smartAgent: string): Promise<str
 
 /** Which of `smartAgents` does `credential` (an EOA, passkey-PIA, or passkey credentialIdDigest) custody?
  *  One SELECT over the membership graph; returns { saLower → boolean }. */
+/** A request larger than a read answers in one call (audit P9-8). It is refused whole — never answered for a prefix —
+ *  so a caller can never mistake a partial answer for a complete one. */
+export class InputBoundError extends Error {}
+/** Most Smart Agents one custody check or one lookup may name. */
+export const AGENTS_PER_READ_MAX = 500;
+function boundAgents(list: string[], what: string): void {
+  if (list.length > AGENTS_PER_READ_MAX) throw new InputBoundError(`${what} names ${list.length} agents; at most ${AGENTS_PER_READ_MAX} per call — split the request`);
+}
+
 export async function checkCustody(env: Env, smartAgents: string[], credential: string): Promise<Record<string, boolean>> {
+  boundAgents(smartAgents, 'a custody check');
   const out: Record<string, boolean> = {};
   const tokenBySa = new Map<string, string>(); // token → saLower
   for (const sa of smartAgents) { out[sa.toLowerCase()] = false; tokenBySa.set(await custodyToken(credential, sa), sa.toLowerCase()); }
@@ -368,10 +378,9 @@ export async function searchAgentsPage(env: Env, q: string, limit = 25): Promise
  *  that exist in the KB — an absent SA means "not in the KB", which the caller can distinguish from a
  *  failed read (this throws on transport failure rather than returning a short list). */
 const LOOKUP_CHUNK = 100;
-/** Most addresses one call may ask about (P9-8): the rest are ignored, never queried. */
-const LOOKUP_MAX = 500;
 export async function lookupAgents(env: Env, smartAgents: string[]): Promise<AgentResult[]> {
-  const wanted = [...new Set(smartAgents.slice(0, LOOKUP_MAX).map((s) => s.trim().toLowerCase()).filter((s) => /^0x[0-9a-f]{40}$/.test(s)))];
+  boundAgents(smartAgents, 'a lookup');
+  const wanted = [...new Set(smartAgents.map((s) => s.trim().toLowerCase()).filter((s) => /^0x[0-9a-f]{40}$/.test(s)))];
   if (!wanted.length) return [];
   const out: AgentResult[] = [];
   for (let i = 0; i < wanted.length; i += LOOKUP_CHUNK) {
