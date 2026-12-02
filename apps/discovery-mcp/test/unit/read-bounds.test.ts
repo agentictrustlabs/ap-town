@@ -28,6 +28,24 @@ describe('exact reads are whole or refused (audit P9-8, fix-up)', () => {
     expect(res.status).toBe(200);
     expect(((await res.json()) as { truncated: boolean }).truncated).toBe(false);
   });
+  it('/lookup counts the raw list: 500 addresses plus a null is refused, not answered for the 500 (audit P9-8, fix-up 4)', async () => {
+    const res = await post('/lookup', { agents: [...Array.from({ length: 500 }, (_, i) => sa(i + 1)), null] });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { ok: boolean }).ok).toBe(false);
+    expect(queried).toEqual([]);
+  });
+  it('/lookup refuses an entry that is not a string rather than dropping it (audit P9-8, fix-up 4)', async () => {
+    for (const bad of [null, 7, { sa: sa(1) }, [sa(1)]]) {
+      const res = await post('/lookup', { agents: [sa(1), bad] });
+      expect(res.status).toBe(400);
+    }
+    expect(queried).toEqual([]);
+  });
+  it('/custody counts the raw list too: 500 subjects plus a null is refused (audit P9-8, fix-up 4)', async () => {
+    const res = await post('/custody', { credential: sa(9), subjectAgents: [...Array.from({ length: 500 }, (_, i) => sa(i + 1)), null] });
+    expect(res.status).toBe(400);
+    expect(queried).toEqual([]);
+  });
   it('/custody with 501 agents is refused, not answered for a prefix', async () => {
     const res = await post('/custody', { credential: sa(9), subjectAgents: Array.from({ length: 501 }, (_, i) => sa(i + 1)) });
     expect(res.status).toBe(400);

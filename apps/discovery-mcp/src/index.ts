@@ -74,6 +74,13 @@ app.get('/search', async (c) => {
   } catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
 });
 
+/** A request's list as sent: every entry a string, or `'malformed'`. An entry is never dropped, so the
+ *  per-call bound is applied to what the caller asked for — not to what survived a filter (audit P9-8). */
+function stringList(v: unknown): string[] | 'malformed' {
+  if (!Array.isArray(v)) return [];
+  return v.every((x) => typeof x === 'string') ? (v as string[]) : 'malformed';
+}
+
 // EXACT bounded read of a known candidate set — the ENRICHMENT path. The caller passes the Smart Agents it
 // already holds; the filter runs server-side, so the answer is complete by construction and its cost scales
 // with the candidate count rather than with the size of the knowledge base. Never truncated: a missing SA
@@ -81,7 +88,8 @@ app.get('/search', async (c) => {
 // POST (not GET) because a roster of SAs overflows a query string.
 app.post('/lookup', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { agents?: unknown };
-  const agents = Array.isArray(body.agents) ? body.agents.filter((x): x is string => typeof x === 'string') : [];
+  const agents = stringList(body.agents);
+  if (agents === 'malformed') return c.json({ ok: false, error: 'every entry of agents[] must be a string' }, 400);
   if (!agents.length) return c.json({ ok: false, error: 'agents[] required' }, 400);
   try {
     const results = await lookupAgents(c.env, agents);
@@ -144,7 +152,8 @@ app.get('/trust', async (c) => {
 // the on-chain identifier the viewer presents for THEMSELVES; we never store the request.
 app.post('/custody', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { subjectAgents?: unknown; credential?: unknown };
-  const sas = Array.isArray(body.subjectAgents) ? body.subjectAgents.filter((x): x is string => typeof x === 'string') : [];
+  const sas = stringList(body.subjectAgents);
+  if (sas === 'malformed') return c.json({ ok: false, error: 'every entry of subjectAgents[] must be a string' }, 400);
   const credential = typeof body.credential === 'string' ? body.credential : '';
   if (!credential || !sas.length) return c.json({ ok: false, error: 'subjectAgents[] and credential required' }, 400);
   try { return c.json({ ok: true, results: await checkCustody(c.env, sas, credential) }); }
