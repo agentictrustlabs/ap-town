@@ -24,3 +24,12 @@ export function publicError(e: unknown, secretUrls: ReadonlyArray<string | undef
     .trim()
     .slice(0, 240);
 }
+
+/** A URL as a report or log line may carry it: scheme, host and path — never userinfo, query string or fragment, where
+ *  a credential rides. `path: false` gives the origin alone, for a configured endpoint whose path can itself hold a key
+ *  (an RPC provider's `/v2/<key>`). A string that is not a URL is not echoed at all. */
+export function redactUrl(raw: string | null | undefined, opts: { path?: boolean } = {}): string {
+  let u: URL;
+  try { u = new URL(String(raw ?? '')); } catch { return '[unparseable url]'; }
+  return opts.path === false ? `${u.protocol}//${u.host}` : `${u.protocol}//${u.host}${u.pathname}`;
+}

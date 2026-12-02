@@ -25,7 +25,7 @@ import { canonicalDigest, computeLockDigest, computeReleaseId } from '@agenticpr
 import { PUBLISHED_WORK_TERMS as W, SHELF_GRAPH } from '@agenticprimitives/ontology';
 import { iri, lit } from './sparql-terms.js';
 import { writePassages, type VectorWriter, type WorkersAi } from './vectors.js';
-import { publicError } from './errors.js';
+import { publicError, redactUrl } from './errors.js';
 
 export interface ShelfHint { owner: string; entryId: string }
 
@@ -106,7 +106,7 @@ async function sha256Hex(text: string): Promise<string> {
 async function laneOf(deps: ShelfDeps, records: { cardUri: string | null; a2aEndpoint: string | null }): Promise<{ endpoint: string } | { skipped: string }> {
   if (records.cardUri) {
     const got = await bounded(deps, records.cardUri, { headers: { accept: 'application/json' } }, OUTBOUND_CARD_MAX_BYTES).catch(() => null);
-    if (!got?.res.ok) return { skipped: `the owner's card (${records.cardUri}) could not be read` };
+    if (!got?.res.ok) return { skipped: `the owner's card (${redactUrl(records.cardUri)}) could not be read` };
     const card = parseJson(got.text) as { supportedInterfaces?: Array<{ url?: string; protocolBinding?: string }>; url?: string } | null;
     const url = card?.supportedInterfaces?.find((i) => i.protocolBinding === 'JSONRPC')?.url ?? card?.url ?? null;
     if (!url || !/^https:\/\//.test(url)) return { skipped: 'the owner\'s card names no https JSON-RPC interface' };
