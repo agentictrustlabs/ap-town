@@ -271,6 +271,11 @@ export const esc = (s: string) => s.replace(/[\u0000-\u001f\u007f"\\]/g, (c) => 
 // Require a scheme + reject every IRIREF-illegal char (fail-closed: caller sees null, not an injected query).
 // eslint-disable-next-line no-control-regex
 const isSafeIri = (iri: string): boolean => /^[a-z][a-z0-9+.-]*:\/\//i.test(iri) && !/[<>"{}|^`\\\u0000-\u0020]/.test(iri);
+/** A value READ BACK from the graph and placed in `<…>` of a second query is checked the same way (audit P9-1): the
+ *  graph may hold what an older or another writer put there. Any absolute IRI (`urn:` included — agent subjects are
+ *  `urn:ap:agent:…`), no IRIREF-illegal character, no DEL. */
+// eslint-disable-next-line no-control-regex
+export const isIriRef = (iri: string): boolean => /^[a-z][a-z0-9+.-]*:/i.test(iri) && !/[<>"{}|^`\\\u0000-\u0020\u007f]/.test(iri);
 
 export interface AgentResult {
   agent: string;
@@ -823,6 +828,7 @@ export async function getAgent(env: Env, key: string): Promise<{ agent: string; 
   const idRows = await sparqlSelect(env, `SELECT ?a WHERE { ?a a ap:Agent . ${sel} } LIMIT 1`);
   if (!idRows.length) return null;
   const agent = idRows[0]!.a!.value;
+  if (!isIriRef(agent)) throw new Error('the graph holds an agent subject that is not an IRI — not read');
   const rows = await sparqlSelect(env, `SELECT ?p ?o WHERE { <${agent}> ?p ?o }`);
   return { agent, triples: rows.map((r) => ({ p: r.p!.value, o: r.o!.value })) };
 }

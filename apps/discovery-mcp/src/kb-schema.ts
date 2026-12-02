@@ -24,7 +24,7 @@
 // credential make that agent act — and is neither membership nor authority (tbox/core.ttl says so at
 // length). Advertising the class here would hand a query-writing model the exact term finding KC-2b says
 // nobody should be querying, and would invite answering "what am I part of" from control of a key.
-import { sparqlSelect, type Env } from './graphdb.js';
+import { sparqlSelect, isIriRef, type Env } from './graphdb.js';
 
 const AP_NS = 'https://agenticprimitives.dev/ns/';
 /** Never described, never suggested — see the header. Matched on the IRI so a rename cannot slip past. */
@@ -61,8 +61,10 @@ const firstSentence = (text: string): string => {
 
 async function describe(env: Env, iris: string[]): Promise<Map<string, { label?: string; comment?: string }>> {
   const out = new Map<string, { label?: string; comment?: string }>();
-  if (!iris.length) return out;
-  const values = iris.map((i) => `<${i}>`).join(' ');
+  // These IRIs were read from the graph: one that cannot be written as `<…>` gets no label (audit P9-1), never syntax.
+  const safe = iris.filter(isIriRef);
+  if (!safe.length) return out;
+  const values = safe.map((i) => `<${i}>`).join(' ');
   const rows = await sparqlSelect(env, `
     SELECT ?t ?label ?comment WHERE {
       VALUES ?t { ${values} }
