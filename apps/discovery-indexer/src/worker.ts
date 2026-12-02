@@ -74,33 +74,54 @@ function registryFromEnv(v: string | undefined, fallback: string): Address | nul
 }
 
 const AGENTS_MAX = 20;
-const CURSOR_KEY = 'watch:lastBlock';
-const RETRY_KEY = 'watch:retry';
+/** The watcher's whole state is ONE value — `{"cursor":"<block>","pending":[sa,…]}` — written in ONE put, so two
+ *  overlapping ticks (the cron and a manual /watch) can only replace each other's state whole, never mix one tick's
+ *  cursor with another's pending list. Every state written is derived from the state its tick read, so the
+ *  invariant "every agent touched by an event at or before `cursor` was projected after it, or is in `pending`"
+ *  survives whichever write lands last (projection is idempotent; the loser's work is at worst redone).
+ *  A bare integer (the format before `pending` existed) reads as that cursor with nothing pending. */
+const STATE_KEY = 'watch:lastBlock';
+/** With this many agents already owed, a tick drains them instead of scanning new blocks (the cursor waits). */
+const PENDING_SCAN_PAUSE = 400;
+
+interface WatchState { cursor: bigint; pending: string[] }
+function readWatchState(raw: string | null | undefined): WatchState | null {
+  if (raw == null) return null;
+  if (/^\d+$/.test(raw.trim())) return { cursor: BigInt(raw.trim()), pending: [] };
+  const v = JSON.parse(raw) as { cursor?: unknown; pending?: unknown };
+  if (typeof v.cursor !== 'string' || !/^\d+$/.test(v.cursor) || !Array.isArray(v.pending)) throw new Error(`${STATE_KEY} holds an unreadable watcher state`);
+  return { cursor: BigInt(v.cursor), pending: v.pending.filter((x): x is string => typeof x === 'string') };
+}
 
 const store = (env: Env) => new SparqlGraphStore(env.GRAPHDB_URL, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD });
 
 /** One watcher tick: scan [cursor+1, …] for naming/registry/custody events → project the affected agents.
- *  Forward-only from the chain head on the very first run (the batch `pnpm index` does any backfill). */
-async function watchTick(env: Env): Promise<{ ok: true; from: string; to: string; affected: number; projected: string[] } | { ok: false; error: string }> {
+ *  Forward-only from the chain head on the very first run (the batch `pnpm index` does any backfill).
+ *  The cursor advances past a block only once every agent its events touched is projected or recorded in
+ *  `pending` (audit P9-4): a tick projects at most AGENTS_MAX agents, and the rest of the queue plus this tick's
+ *  failures are carried forward — failures at the back, so a persistently failing agent cannot starve new work. */
+export async function watchTick(env: Env): Promise<{ ok: true; from: string; to: string; affected: number; projected: string[]; pending: number } | { ok: false; error: string }> {
   try {
     const idx = new DiscoveryIndexer(cfg(env), store(env));
+    const state = readWatchState(await env.INDEXER_STATE?.get(STATE_KEY));
     const latest = await idx.head();
-    const last = await env.INDEXER_STATE?.get(CURSOR_KEY);
-    const owedRaw = await env.INDEXER_STATE?.get(RETRY_KEY);
-    const from = last ? BigInt(last) + 1n : latest; // first run: watch forward only
-    if (from > latest) return { ok: true, from: from.toString(), to: latest.toString(), affected: 0, projected: [] };
-    const max = BigInt(env.WATCH_MAX_BLOCKS ?? '20000');
-    const to = from + max > latest ? latest : from + max;
-    // Agents whose projection failed on an earlier tick are retried first; the cursor still advances past them
-    // (one bad agent must not pin the whole town's index, audit P9-4) and they stay on the retry list until they project.
-    const owed = ((): string[] => { try { return JSON.parse(owedRaw ?? '[]') as string[]; } catch { return []; } })();
-    const sas = [...new Set([...owed, ...(await idx.scanEvents(from, to))])].slice(0, AGENTS_MAX) as Address[]; // bound per-tick projection work
-    const r = sas.length ? await idx.projectAgents(sas) : null;
-    const projected = r?.projected ?? [];
+    const from = state ? state.cursor + 1n : latest; // first run: watch forward only
+    const owed = state?.pending ?? [];
+    let cursor = state?.cursor ?? latest - 1n;
+    let scanned: Address[] = [];
+    if (from <= latest && owed.length < PENDING_SCAN_PAUSE) {
+      const max = BigInt(env.WATCH_MAX_BLOCKS ?? '20000');
+      const to = from + max > latest ? latest : from + max;
+      scanned = await idx.scanEvents(from, to);
+      cursor = to;
+    }
+    const queue = [...new Set([...owed, ...scanned.map((a) => a.toLowerCase())])];
+    const batch = queue.slice(0, AGENTS_MAX) as Address[]; // bound per-tick projection work
+    const r = batch.length ? await idx.projectAgents(batch) : null;
     if (r?.nodes.length) await agentPassages(env, r.nodes);
-    if (r) await env.INDEXER_STATE?.put(RETRY_KEY, JSON.stringify(r.failed.slice(0, 200)));
-    await env.INDEXER_STATE?.put(CURSOR_KEY, to.toString());
-    return { ok: true, from: from.toString(), to: to.toString(), affected: sas.length, projected };
+    const pending = [...new Set([...queue.slice(AGENTS_MAX), ...(r?.failed ?? []).map((a) => a.toLowerCase())])];
+    await env.INDEXER_STATE?.put(STATE_KEY, JSON.stringify({ cursor: cursor.toString(), pending }));
+    return { ok: true, from: from.toString(), to: cursor.toString(), affected: batch.length, projected: r?.projected ?? [], pending: pending.length };
   } catch (e) {
     return { ok: false, error: String((e as Error).message) };
   }

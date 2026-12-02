@@ -60,10 +60,14 @@ console.log(`[agent-indexer] chain ${cfg.chainId} · TLDs [${cfg.tlds.join(', ')
 console.log(`[agent-indexer] projectors: ${PROJECTORS.map((p) => p.kind).join(', ')}`);
 
 const t0 = Date.now();
-const { count, registered, custodyTokens, nodes } = await new DiscoveryIndexer(cfg, store).run();
+const { count, registered, custodyTokens, nodes, rejected, unwritten } = await new DiscoveryIndexer(cfg, store).run();
 const ms = Date.now() - t0;
 
 console.log(`\n[agent-indexer] projected ${count} named Smart Agents (${registered} with a registry entry, ${custodyTokens} custody tokens) in ${ms} ms`);
+if (rejected.length || unwritten.length) {
+  console.log(`[agent-indexer] NOT written: ${rejected.length} refused (${rejected.map((r) => r.smartAgent).join(', ')}), ${unwritten.length} failed — re-run for these (${unwritten.join(', ')})`);
+  process.exitCode = 1;
+}
 const coverage: Record<string, number> = {};
 for (const n of nodes) for (const f of n.facets) if (f.present) coverage[f.kind] = (coverage[f.kind] ?? 0) + 1;
 console.log('[agent-indexer] facet coverage:', coverage);

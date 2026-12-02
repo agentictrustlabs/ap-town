@@ -70,6 +70,10 @@ export interface AboxStore {
   addCustodyTokens(tokens: string[]): Promise<void>;
   flush(): Promise<void>;
   describe(): string;
+  /** After `flush`: agents refused for good (retrying cannot help) and agents not written for a reason that may pass.
+   *  A store that writes everything or throws leaves both absent. */
+  readonly rejected?: ReadonlyArray<{ smartAgent: string; error: string }>;
+  readonly unwritten?: ReadonlyArray<{ smartAgent: string; error: string }>;
 }
 
 const FACET_PRED: Record<string, string> = {
@@ -187,8 +191,11 @@ export class SparqlGraphStore implements AboxStore {
   private pending: AgentNode[] = [];
   private custody: string[] | null = null;
   private custodyInsert: string[] = [];
-  /** Agents the last flush refused to write (value not expressible as a SPARQL term), with why. */
+  /** Agents the last flush refused deterministically (a value not expressible as a SPARQL term, or GraphDB answered
+   *  400 to the agent's update), with why. Retrying cannot help. */
   rejected: Array<{ smartAgent: string; error: string }> = [];
+  /** Agents the last flush could not write for a reason that may pass (transport, 5xx, auth) — the caller retries. */
+  unwritten: Array<{ smartAgent: string; error: string }> = [];
   constructor(private endpoint: string, private auth: SparqlAuth = {}) {}
   async upsert(nodes: AgentNode[]) { this.pending.push(...nodes); }
   async setCustodyTokens(tokens: string[]) { this.custody = tokens; }
@@ -203,54 +210,53 @@ export class SparqlGraphStore implements AboxStore {
   }
 
   async flush() {
-    const stmts: string[] = [];
+    this.rejected = [];
+    this.unwritten = [];
     if (this.pending.length) {
-      const subjects: string[] = [];
-      // Agents with a FRESH child projection this batch (a facet returned a defined `children` array, i.e. the
-      // crawl SUCCEEDED). Only these get their child nodes + links cleared and rewritten; an agent whose crawl
-      // FAILED (children undefined → facet present:false) keeps its existing children (a failed read is
-      // "unknown", not "zero" — ADR-0013). The discovery indexer Worker cannot fetch a same-account host
-      // (Cloudflare loopback), so its crawl always fails and MUST preserve the CLI-populated offerings.
-      const freshChildSubjects = new Map<string, Set<string>>(); // linkPredicate → subjects refreshed
-      // ONE agent's statements are built in isolation (audit P9-4): a value that cannot be a SPARQL term throws
-      // here and drops THAT agent from the batch (reported in `rejected`), never its neighbours. Nothing of a
-      // rejected agent is deleted either, so what is already indexed for it stays (a failed build is "unknown").
-      const triples: string[] = [];
-      this.rejected = [];
+      // ONE agent per update request (audit P9-4, isolated at the write boundary): building an agent's statements
+      // can throw (a value that cannot be a SPARQL term) and GraphDB can refuse an agent's update; either drops THAT
+      // agent alone, never its neighbours. A refusal of the update itself (HTTP 400) is deterministic and reported in
+      // `rejected`; any other failure (transport, 5xx, auth) is reported in `unwritten` for the caller to retry.
+      // Nothing of a rejected or unwritten agent is deleted, so what is already indexed for it stays.
+      const keepLinks = CHILD_LINK_PREDICATES.map((p) => `?p != ${iri(p)}`).join(' && ');
       for (const n of this.pending) {
+        const sa = String(n.smartAgent);
+        let stmts: string[];
         try {
           const built = buildNodeTriples(n);
-          triples.push(...built.triples);
-          subjects.push(built.subject);
-          for (const [link, subj] of built.freshChildren) {
-            (freshChildSubjects.get(link) ?? freshChildSubjects.set(link, new Set()).get(link)!).add(subj);
+          stmts = [];
+          // (a) Per child-link predicate whose read SUCCEEDED for this agent: clear its OLD child nodes (reachable via
+          //     the link, while it still exists) + the links; both re-inserted below. A failed read (children
+          //     undefined) keeps the agent's existing children (a failed read is "unknown", not "zero" — ADR-0013;
+          //     the indexer Worker cannot fetch a same-account host, so its crawl fails and MUST preserve the
+          //     CLI-populated offerings). A relationship edge is shared by both endpoints; the counterpart re-link is
+          //     re-INSERTed by that agent's own projection.
+          for (const link of new Set(built.freshChildren.map(([l]) => l))) {
+            const lp = iri(link);
+            stmts.push(`DELETE { ?c ?p ?o } WHERE { ${built.subject} ${lp} ?c . ?c ?p ?o }`);
+            stmts.push(`DELETE { ${built.subject} ${lp} ?c } WHERE { ${built.subject} ${lp} ?c }`);
           }
+          // (b) Idempotent reset of the agent's OWN triples — PRESERVING every child link so a failed/absent read never
+          //     orphans previously-indexed children (fresh ones were already cleared in (a)).
+          stmts.push(`DELETE { ${built.subject} ?p ?o } WHERE { ${built.subject} ?p ?o FILTER(${keepLinks}) }`);
+          stmts.push(`INSERT DATA {\n${built.triples.join('\n')}\n}`);
         } catch (e) {
           const error = String((e as Error)?.message ?? e).slice(0, 200);
-          this.rejected.push({ smartAgent: String(n.smartAgent), error });
-          console.log('[store] rejected one agent, batch continues:', String(n.smartAgent).slice(0, 64), error);
+          this.rejected.push({ smartAgent: sa, error });
+          console.log('[store] rejected one agent, batch continues:', sa.slice(0, 64), error);
+          continue;
         }
+        let res: Response;
+        try { res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: stmts.join(';\n') }); }
+        catch (e) { this.unwritten.push({ smartAgent: sa, error: String((e as Error)?.message ?? e).slice(0, 200) }); continue; }
+        if (res.ok) continue;
+        const error = `SPARQL update failed: ${res.status} ${(await res.text().catch(() => '')).slice(0, 200)}`;
+        (res.status === 400 ? this.rejected : this.unwritten).push({ smartAgent: sa, error });
+        console.log('[store] one agent not written, batch continues:', sa.slice(0, 64), error);
       }
-      // (a) Per child-link predicate, for the agents whose read of THAT facet succeeded: clear their OLD
-      //     child nodes (reachable via the link, while it still exists) + the links; both re-inserted below.
-      //     A relationship edge is shared by both endpoints, so the child node is only truly orphaned when
-      //     no agent still links it — `?c ?p ?o` cleanup here is scoped to the re-projected agents' links,
-      //     and the counterpart re-link is re-INSERTed by that agent's own projection.
-      for (const link of CHILD_LINK_PREDICATES) {
-        const fresh = [...(freshChildSubjects.get(link) ?? [])];
-        if (!fresh.length) continue;
-        const lp = iri(link);
-        stmts.push(`DELETE { ?c ?p ?o } WHERE { VALUES ?a { ${fresh.join(' ')} } ?a ${lp} ?c . ?c ?p ?o }`);
-        stmts.push(`DELETE { ?a ${lp} ?c } WHERE { VALUES ?a { ${fresh.join(' ')} } ?a ${lp} ?c }`);
-      }
-      // (b) Idempotent reset of each agent's OWN triples — but PRESERVE every child link so a failed/absent
-      //     read never orphans previously-indexed children (fresh ones were already cleared in (a)).
-      const keepLinks = CHILD_LINK_PREDICATES.map((p) => `?p != <${p}>`).join(' && ');
-      if (subjects.length) {
-        stmts.push(`DELETE { ?s ?p ?o } WHERE { VALUES ?s { ${subjects.join(' ')} } ?s ?p ?o FILTER(${keepLinks}) }`);
-        stmts.push(`INSERT DATA {\n${triples.join('\n')}\n}`);
-      }
+      this.pending = [];
     }
+    const stmts: string[] = [];
     if (this.custody !== null) {
       // Full rebuild of the opaque custody-membership graph (ADR-0040): drop then re-insert, so revoked
       // custodians drop out. Tokens are public + on-chain-reproducible; no agent→custodian edge is stored.
@@ -268,7 +274,6 @@ export class SparqlGraphStore implements AboxStore {
     if (!stmts.length) return;
     const res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: stmts.join(';\n') });
     if (!res.ok) throw new Error(`SPARQL update failed: ${res.status} ${await res.text().catch(() => '')}`);
-    this.pending = [];
     this.custody = null;
     this.custodyInsert = [];
   }

@@ -232,6 +232,8 @@ export class DiscoveryIndexer {
    *  topic-only (the emitter is the SA). Caller hands the SAs to projectAgents (which skips unnamed). */
   async scanEvents(from: bigint, to: bigint): Promise<Address[]> {
     if (to < from) return [];
+    // A window whose logs could not be read (after retries) throws: the watcher then does not advance its cursor past
+    // events it never saw ("could not read" is not "no events", ADR-0013).
     const SPAN = 1999n; // logs RPC range cap (public Base = 2000)
     const sas = new Set<string>();
     const windows = async (fn: (s: bigint, e: bigint) => Promise<void>) => {
@@ -239,14 +241,14 @@ export class DiscoveryIndexer {
     };
     // 1) PrimaryNameSet → agent (the SA) directly.
     await windows(async (s, e) => {
-      const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.nameRegistry, event: NAMING_EVENTS_ABI[0], fromBlock: s, toBlock: e })).catch(() => []);
+      const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.nameRegistry, event: NAMING_EVENTS_ABI[0], fromBlock: s, toBlock: e }));
       for (const l of logs) { const a = (l.args as { agent?: Address }).agent; if (a) sas.add(a.toLowerCase()); }
     });
     // 2) Registry lifecycle. Registered carries subjectAgent; others resolve it via getEntry.
     const registry = this.cfg.registry;
     if (registry) for (const ev of REGISTRY_EVENTS_ABI) {
       await windows(async (s, e) => {
-        const logs = await retry(() => this.logsClient.getLogs({ address: registry, event: ev, fromBlock: s, toBlock: e })).catch(() => []);
+        const logs = await retry(() => this.logsClient.getLogs({ address: registry, event: ev, fromBlock: s, toBlock: e }));
         for (const l of logs) {
           const a = l.args as { subjectAgent?: Address; registryId?: Hex; entryId?: Hex };
           if (a.subjectAgent) { sas.add(a.subjectAgent.toLowerCase()); continue; }
@@ -262,7 +264,7 @@ export class DiscoveryIndexer {
     const editedNodes = new Set<Hex>();
     for (const ev of NAME_ATTRIBUTE_EVENTS_ABI) {
       await windows(async (s, e) => {
-        const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.nameResolver, event: ev, fromBlock: s, toBlock: e })).catch(() => []);
+        const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.nameResolver, event: ev, fromBlock: s, toBlock: e }));
         for (const l of logs) { const n = (l.args as { subject?: Hex }).subject; if (n) editedNodes.add(n); }
       });
     }
@@ -272,13 +274,13 @@ export class DiscoveryIndexer {
     }
     // 4) Profile-property edits (spec 314) — PropertySet carries the SA directly.
     await windows(async (s, e) => {
-      const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.profileResolver, event: PROFILE_EVENTS_ABI[0], fromBlock: s, toBlock: e })).catch(() => []);
+      const logs = await retry(() => this.logsClient.getLogs({ address: this.cfg.profileResolver, event: PROFILE_EVENTS_ABI[0], fromBlock: s, toBlock: e }));
       for (const l of logs) { const a = (l.args as { agent?: Address }).agent; if (a) sas.add(a.toLowerCase()); }
     });
     // 5) Custody (recovery / new deploy) — topic-only; the emitter address IS the SA.
     for (const ev of CUSTODY_EVENTS_ABI) {
       await windows(async (s, e) => {
-        const logs = await retry(() => this.logsClient.getLogs({ event: ev, fromBlock: s, toBlock: e })).catch(() => []);
+        const logs = await retry(() => this.logsClient.getLogs({ event: ev, fromBlock: s, toBlock: e }));
         for (const l of logs) { const sa = (l.address as Address)?.toLowerCase(); if (sa) sas.add(sa); }
       });
     }
@@ -322,7 +324,8 @@ export class DiscoveryIndexer {
     const failed: string[] = [];
     for (const sa of sas) {
      try {
-      const name = ((await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [sa] }).catch(() => '')) as string) || null;
+      // A read that FAILS is not "unnamed": it throws into `failed` and the caller retries (ADR-0013).
+      const name = ((await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [sa] })) as string) || null;
       if (!name) continue; // not a named agent → not in the public discovery KB
       nodes.push(await this.projectAgent(sa, name, namehash(name), block, attestations, scanned));
      } catch (e) {
@@ -335,12 +338,20 @@ export class DiscoveryIndexer {
     await this.store.upsert(nodes);
     await this.store.addCustodyTokens(tokens);
     await this.store.flush();
-    const rejected = 'rejected' in this.store ? (this.store as { rejected: Array<{ smartAgent: string; error: string }> }).rejected : [];
-    const rejectedSet = new Set(rejected.map((r) => r.smartAgent));
-    return { projected: nodes.filter((n) => !rejectedSet.has(n.smartAgent)).map((n) => n.name as string), custodyTokens: tokens.length, nodes, failed, rejected };
+    const { written, rejected, unwritten } = this.flushOutcome(nodes);
+    // `nodes` is what the store HOLDS now — the caller indexes passages from it, so a refused agent is not in it.
+    return { projected: written.map((n) => n.name as string), custodyTokens: tokens.length, nodes: written, failed: [...failed, ...unwritten], rejected };
   }
 
-  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[] }> {
+  /** Which of `nodes` the last flush wrote, which it refused for good, and which it could not write (retry). */
+  private flushOutcome(nodes: AgentNode[]): { written: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[] } {
+    const rejected = [...(this.store.rejected ?? [])];
+    const unwritten = (this.store.unwritten ?? []).map((u) => u.smartAgent);
+    const out = new Set([...rejected.map((r) => r.smartAgent), ...unwritten]);
+    return { written: nodes.filter((n) => !out.has(n.smartAgent)), rejected, unwritten };
+  }
+
+  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[] }> {
     const latest = await this.client.getBlockNumber();
     const attestations = await this.prefetchAttestations(latest);
     const acc = new Map<string, AgentNode>();
@@ -354,6 +365,7 @@ export class DiscoveryIndexer {
     await this.store.upsert(nodes);
     if (custodyComplete) await this.store.setCustodyTokens(custodyTokens);
     await this.store.flush();
-    return { count: nodes.length, registered: nodes.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes };
+    const { written, rejected, unwritten } = this.flushOutcome(nodes);
+    return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten };
   }
 }
