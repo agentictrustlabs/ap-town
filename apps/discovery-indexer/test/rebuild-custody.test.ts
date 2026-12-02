@@ -75,5 +75,25 @@ describe('rebuild-custody prints no configured credential (fix-up 4)', () => {
     expect(asked.length).toBeGreaterThan(1);
     expect(new Set(asked.map((a) => a.url))).toEqual(new Set(['https://kb.example/sparql']));
   });
-});
 
+  it('ALLOW_PARTIAL=1 over an incomplete scan ADDS what it read and deletes nothing (fix-up 9, rule 1)', async () => {
+    // At 5c65c2b the operator override REPLACED the custody graph with the incomplete scan: one agent whose deploy block
+    // could not be located took every indexed member with it (a DELETE of the whole graph and an empty insert).
+    vi.stubEnv('RPC_URL', 'https://rpc.example/');
+    vi.stubEnv('GRAPHDB_URL', 'https://kb.example/repositories/kb/statements');
+    vi.stubEnv('ALLOW_PARTIAL', '1');
+    const updates: string[] = [];
+    vi.stubGlobal('fetch', async (_u: unknown, init?: RequestInit) => {
+      const type = new Headers(init?.headers).get('content-type') ?? '';
+      if (type.startsWith('application/sparql-query')) return String(init?.body).startsWith('ASK') ? Response.json({ boolean: false }) : Response.json({ head: { vars: ['sa'] }, results: { bindings: [{ sa: { value: '0x' + 'aa'.repeat(20) } }] } });
+      if (type.startsWith('application/sparql-update')) { updates.push(String(init?.body)); return new Response(null, { status: 204 }); }
+      const rpc = JSON.parse(String(init?.body)) as { id: number; method: string };
+      if (rpc.method === 'eth_getCode') return Response.json({ jsonrpc: '2.0', id: rpc.id, error: { code: -32602, message: 'historical state unavailable' } });
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: '0x64' });
+    });
+    for (const m of ['log', 'warn', 'error'] as const) vi.spyOn(console, m).mockImplementation(() => undefined);
+    await ((await import('../scripts/rebuild-custody.ts')) as { done: Promise<void> }).done;
+    expect(updates.some((u) => /DELETE/.test(u))).toBe(false);
+    process.exitCode = 0;
+  }, 30_000);
+});

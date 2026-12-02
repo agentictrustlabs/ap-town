@@ -63,13 +63,20 @@ const t0 = Date.now();
 const tokens = (await (indexer as unknown as { scanCustody(l: bigint, a: Address[]): Promise<string[]> }).scanCustody(latest, sas)) as string[];
 const complete = (indexer as unknown as { lastCustodyScanComplete: boolean }).lastCustodyScanComplete;
 console.log(`[rebuild-custody] ${tokens.length} tokens · complete=${complete} · ${Date.now() - t0} ms`);
-// ALLOW_PARTIAL=1: write an incomplete scan anyway — only sensible when the graph is currently EMPTY or worse
-// than this result (a partial custody graph beats a blank one); the warning above says what is missing.
-if ((!complete || (sas.length > 0 && tokens.length === 0)) && env.ALLOW_PARTIAL !== '1') {
-  console.error('[rebuild-custody] scan incomplete — NOT writing (existing graph preserved). Use an archive-capable RPC, or ALLOW_PARTIAL=1 when the graph is empty.');
-  process.exit(2);
+// An incomplete scan never REPLACES the graph (rule 1, audit R9): replacing would delete the members it did not read.
+// ALLOW_PARTIAL=1 ADDS what it read instead (an empty or blanked graph gains them; nothing indexed is removed), and the
+// next complete scan makes the replacement.
+if (!complete || (sas.length > 0 && tokens.length === 0)) {
+  if (env.ALLOW_PARTIAL !== '1') {
+    console.error('[rebuild-custody] scan incomplete — NOT writing (existing graph preserved). Use an archive-capable RPC, or ALLOW_PARTIAL=1 to ADD what was read.');
+    process.exit(2);
+  }
+  console.warn('[rebuild-custody] ALLOW_PARTIAL=1 — ADDING the tokens of an incomplete scan; nothing is removed. Re-run without it once the RPC cooperates.');
+  await store.addCustodyTokens(tokens);
+  await store.flush();
+  console.log(`[rebuild-custody] ${tokens.length} tokens added (custody graph not replaced)`);
+  return;
 }
-if (!complete) console.warn('[rebuild-custody] ALLOW_PARTIAL=1 — writing an INCOMPLETE custody graph; re-run without it once the RPC cooperates.');
 await store.setCustodyTokens(tokens, latest);
 await store.flush();
 if (store.custodyNotReplaced) {
