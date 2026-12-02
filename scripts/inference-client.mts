@@ -40,11 +40,11 @@ const client = { principal: sa, principalClass: 'app', ...(estate ? { estate } :
 const kvPut = (k: string, v: string) => {
   const cmd = ['wrangler', 'kv', 'key', 'put', '--binding', 'CACHE', '--env', env, '--remote', k, v];
   if (dry) { console.log(`[dry-run] ${cmd.join(' ').slice(0, 200)}…`); return; }
-  execFileSync('npx', ['-y', ...cmd], { cwd: new URL('../apps/inference', import.meta.url).pathname, stdio: 'inherit' });
+  execFileSync('pnpm', ['exec', ...cmd], { cwd: new URL('../apps/inference', import.meta.url).pathname, stdio: 'inherit' });
 };
 const kvGet = (k: string): string | null => {
   if (dry) return null;
-  try { return execFileSync('npx', ['-y', 'wrangler', 'kv', 'key', 'get', '--binding', 'CACHE', '--env', env, '--remote', k], { cwd: new URL('../apps/inference', import.meta.url).pathname, encoding: 'utf8' }).trim() || null; } catch { return null; }
+  try { return execFileSync('pnpm', ['exec', 'wrangler', 'kv', 'key', 'get', '--binding', 'CACHE', '--env', env, '--remote', k], { cwd: new URL('../apps/inference', import.meta.url).pathname, encoding: 'utf8' }).trim() || null; } catch { return null; }
 };
 
 kvPut(`client:${hash}`, JSON.stringify(client));
