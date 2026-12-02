@@ -812,21 +812,52 @@ app.post('/custody', async (c) => {
 const KB_BODY_MAX_BYTES = 32 * 1024;
 /** A little over the reader's own 15 s query deadline, so the reader's answer (or its refusal) arrives first. */
 const KB_DEADLINE_MS = 16_000;
-async function kbPassThrough(c: { env: Env; req: { header(n: string): string | undefined; text(): Promise<string> }; json: (b: unknown, s?: number) => Response }, path: '/kb/query' | '/kb/retrieve', pick: (b: Record<string, unknown>) => Record<string, unknown> | null): Promise<Response> {
+/** Read at most `max` bytes of `req`'s body, whether or not it declares a length: a body that crosses the cap stops
+ *  being consumed there, and one still arriving when `deadline` fires is abandoned (fix-up 3). */
+async function readBodyBounded(req: Request, max: number, deadline: AbortSignal): Promise<{ text: string } | { refused: 413 | 504 }> {
+  if (Number(req.headers.get('content-length') ?? '0') > max) return { refused: 413 };
+  if (!req.body) return { text: '' };
+  const reader = req.body.getReader();
+  const stopped = new Promise<'deadline'>((resolve) => {
+    if (deadline.aborted) resolve('deadline');
+    else deadline.addEventListener('abort', () => resolve('deadline'), { once: true });
+  });
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const next = await Promise.race([reader.read(), stopped]);
+    if (next === 'deadline') { reader.cancel().catch(() => undefined); return { refused: 504 }; }
+    if (next.done) break;
+    total += next.value.byteLength;
+    if (total > max) { reader.cancel().catch(() => undefined); return { refused: 413 }; }
+    parts.push(next.value);
+  }
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return { text: new TextDecoder().decode(all) };
+}
+async function kbPassThrough(c: { env: Env; req: { raw: Request }; json: (b: unknown, s?: number) => Response }, path: '/kb/query' | '/kb/retrieve', pick: (b: Record<string, unknown>) => Record<string, unknown> | null): Promise<Response> {
   if (!c.env.MCP) return c.json({ ok: false, error: 'no discovery reader is bound to this registry' }, 503);
-  const declared = Number(c.req.header('content-length') ?? '0');
-  if (declared > KB_BODY_MAX_BYTES) return c.json({ ok: false, error: `request body over ${KB_BODY_MAX_BYTES} bytes` }, 413);
-  const text = await c.req.text();
-  if (new TextEncoder().encode(text).length > KB_BODY_MAX_BYTES) return c.json({ ok: false, error: `request body over ${KB_BODY_MAX_BYTES} bytes` }, 413);
+  // ONE deadline for the whole request, started before the upload is read: a slow upload spends the same budget as a
+  // slow reader.
+  const deadline = new AbortController();
+  setTimeout(() => deadline.abort(new DOMException('the knowledge base did not answer in time', 'TimeoutError')), KB_DEADLINE_MS);
+  const body = await readBodyBounded(c.req.raw, KB_BODY_MAX_BYTES, deadline.signal);
+  if ('refused' in body) {
+    return body.refused === 413
+      ? c.json({ ok: false, error: `request body over ${KB_BODY_MAX_BYTES} bytes` }, 413)
+      : c.json({ ok: false, error: 'the request body did not arrive in time' }, 504);
+  }
   let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { return c.json({ ok: false, error: 'a JSON body is required' }, 400); }
+  try { parsed = JSON.parse(body.text); } catch { return c.json({ ok: false, error: 'a JSON body is required' }, 400); }
   const fwd = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? pick(parsed as Record<string, unknown>) : null;
   if (!fwd) return c.json({ ok: false, error: 'query (a non-empty string) required' }, 400);
   let res: Response;
   try {
-    res = await c.env.MCP.fetch(`https://mcp${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fwd), signal: AbortSignal.timeout(KB_DEADLINE_MS) });
+    res = await c.env.MCP.fetch(`https://mcp${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fwd), signal: deadline.signal });
   } catch (e) {
-    const timedOut = (e as Error)?.name === 'TimeoutError' || (e as Error)?.name === 'AbortError';
+    const timedOut = deadline.signal.aborted || (e as Error)?.name === 'TimeoutError' || (e as Error)?.name === 'AbortError';
     return c.json({ ok: false, error: timedOut ? 'the knowledge base did not answer in time' : 'the knowledge base is unavailable' }, timedOut ? 504 : 502);
   }
   return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });

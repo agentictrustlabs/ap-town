@@ -85,6 +85,62 @@ describe('the registry passes the two public KB reads through to the private rea
   });
 });
 
+describe('the pass-through bounds the upload while reading it (fix-up 3)', () => {
+  /** A request body with no declared length, served in 64 KiB chunks; counts what the registry pulled. */
+  function stream(total: number, opts: { stallAfter?: number; chunk?: number } = {}) {
+    const chunk = new Uint8Array(opts.chunk ?? 64 * 1024).fill(0x20);
+    const seen = { bytes: 0 };
+    const body = new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (opts.stallAfter !== undefined && seen.bytes >= opts.stallAfter) return new Promise(() => undefined); // never sends more
+        if (seen.bytes >= total) { ctl.close(); return; }
+        seen.bytes += chunk.byteLength;
+        ctl.enqueue(chunk);
+      },
+    }, { highWaterMark: 0 });
+    return { body, seen };
+  }
+  const postStream = (path: string, body: ReadableStream<Uint8Array>) =>
+    registry.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half' } as RequestInit, env);
+
+  it('a body with no declared length stops being read at the cap: 413, and the rest is never consumed', async () => {
+    const { body, seen } = stream(10 * 1024 * 1024);
+    const res = await postStream('/kb/query', body);
+    expect(res.status).toBe(413);
+    expect(seen.bytes).toBeLessThanOrEqual(32 * 1024 + 64 * 1024); // the cap, plus at most the chunk that crossed it
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('the deadline runs from the start of the upload: a body that stalls is answered 504, not waited on', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { body } = stream(1024 * 1024, { stallAfter: 1024, chunk: 1024 }); // 1 KiB, then nothing more
+      const p = postStream('/kb/retrieve', body);
+      await vi.advanceTimersByTimeAsync(16_001);
+      const out = await Promise.race([p, new Promise<'pending'>((r) => setImmediate(() => r('pending')))]);
+      expect(out).not.toBe('pending');
+      expect((out as Response).status).toBe(504);
+      expect(bindingCalls).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('only the two reads, and only the fields a read takes, cross the binding — no caller credential or cookie', async () => {
+    const seen: Array<{ path: string; headers: Record<string, string>; body: string }> = [];
+    const spy = { fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const r = new Request(input, init);
+      seen.push({ path: new URL(r.url).pathname, headers: Object.fromEntries(r.headers), body: await r.text() });
+      return Response.json({ ok: true });
+    } };
+    const headers = { 'content-type': 'application/json', authorization: 'Bearer caller-secret', cookie: 'sid=caller-cookie', 'x-api-key': 'k' };
+    await registry.request('/kb/query', { method: 'POST', headers, body: JSON.stringify({ query: 'SELECT * WHERE { ?s ?p ?o }', credential: 'c', auth: 'a' }) }, { MCP: spy } as never);
+    await registry.request('/kb/retrieve', { method: 'POST', headers, body: JSON.stringify({ query: 'q', topK: 3, topics: ['t'], token: 'x' }) }, { MCP: spy } as never);
+    expect(seen.map((x) => x.path)).toEqual(['/kb/query', '/kb/retrieve']);
+    for (const x of seen) expect(Object.keys(x.headers).sort()).toEqual(['content-type']);
+    expect(JSON.parse(seen[0]!.body)).toEqual({ query: 'SELECT * WHERE { ?s ?p ?o }' });
+    expect(JSON.parse(seen[1]!.body)).toEqual({ query: 'q', topK: 3, topics: ['t'] });
+  });
+});
+
 describe('the registry surfaces the custody reader\'s refusal (fix-up 2)', () => {
   it('more than 500 subjects is a 400, distinguishable from "custodies none"', async () => {
     const res = await post('/custody', { credential: '0x' + '22'.repeat(20), subjectAgents: Array.from({ length: 501 }, (_, i) => '0x' + i.toString(16).padStart(40, '0')) });
