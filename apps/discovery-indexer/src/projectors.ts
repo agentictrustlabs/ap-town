@@ -408,9 +408,12 @@ const offerings: FacetProjector = {
       if (card.offerings.length > CARD_OFFERINGS_MAX) return unknown(`crawl ${url} → ${card.offerings.length} offerings, over the ${CARD_OFFERINGS_MAX} indexed`);
       if (!card.offerings.every((o) => typeof o === 'object' && o !== null && !Array.isArray(o))) return unknown(`crawl ${url} → an offering is not an object`);
       const list = card.offerings as CardOffering[];
+      // Every entry must name its skill: an entry without a usable `skillId` cannot be indexed, and a list with one
+      // dropped is a partial list — "unknown", never a replacement that deletes the children it would have kept.
+      if (!list.every((o) => cardText(o.skillId))) return unknown(`crawl ${url} → an offering has no usable skillId`);
       const observedAt = cardInstant(card.observedAt) ?? Math.floor(Date.now() / 1000);
       const cardDigest = await digestOf(text);
-      const children: ProjectedChildNode[] = list.filter((o) => cardText(o.skillId)).map((o) => {
+      const children: ProjectedChildNode[] = list.map((o) => {
         const data: Record<string, string | number | string[]> = {
           [PREDICATE.skillId]: cardText(o.skillId)!,
           [PREDICATE.sourceEndpoint]: a2a,

@@ -141,6 +141,10 @@ describe('an incomplete offerings list never deletes indexed offerings (audit P9
     ['no offerings field', { agentId: SA }],
     ['an offerings field that is not a list', { agentId: SA, offerings: { skillId: 'x' } }],
     ['an entry that is not an object', { agentId: SA, offerings: [{ skillId: 'a' }, 7] }],
+    // fix-up 2 — an entry the projector would have to DROP makes the list partial, not shorter
+    ['an entry with no skillId', { agentId: SA, offerings: [{ skillId: 'a' }, { name: 'nameless' }] }],
+    ['an entry whose skillId is not a string', { agentId: SA, offerings: [{ skillId: 'a' }, { skillId: 42 }] }],
+    ['an entry whose skillId is empty', { agentId: SA, offerings: [{ skillId: '' }] }],
   ])('%s is unknown: the store keeps the agent\'s children', async (_label, card) => {
     const facet = await offeringsFacetFor(card);
     expect(facet.present).toBe(false);
