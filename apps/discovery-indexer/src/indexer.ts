@@ -200,7 +200,8 @@ export class DiscoveryIndexer {
   private lastCustodyScanComplete = true;
 
   private async childNodes(parentNode: Hex): Promise<Hex[]> {
-    const lhs = (await this.client.readContract({ address: this.cfg.nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'childLabelhashes', args: [parentNode] }).catch(() => [] as readonly Hex[])) as readonly Hex[];
+    // A failed listing throws (the caller records the node as unread): "could not list" is not "has no names".
+    const lhs = (await this.client.readContract({ address: this.cfg.nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'childLabelhashes', args: [parentNode] })) as readonly Hex[];
     return pool([...lhs], this.cfg.concurrency, (lh) => this.client.readContract({ address: this.cfg.nameRegistry, abi: NAME_REGISTRY_ABI, functionName: 'childNode', args: [parentNode, lh] }) as Promise<Hex>);
   }
 
@@ -229,17 +230,42 @@ export class DiscoveryIndexer {
     return { chainId: this.cfg.chainId, smartAgent: sa.toLowerCase() as Address, name, node, kindClass: agentKindClass(agentKind), derivedClass: agentTypeClass(agentType), facets, provenance: { source: 'agent-naming:childLabelhashes', block, indexedAt: new Date().toISOString() } };
   }
 
-  private async collect(parentNode: Hex, depth: number, block: number, attestations: Map<string, AttestationHit[]>, acc: Map<string, AgentNode>): Promise<void> {
-    const nodes = await this.childNodes(parentNode);
+  private async collect(parentNode: Hex, depth: number, block: number, attestations: Map<string, AttestationHit[]>, acc: Map<string, AgentNode>, unread: Hex[]): Promise<void> {
+    let nodes: Hex[];
+    try { nodes = await this.childNodes(parentNode); }
+    catch (e) {
+      unread.push(parentNode);
+      console.warn('[agent-indexer] the names under a node could not be listed — the run is incomplete:', publicError(e, [this.cfg.rpcUrl, this.cfg.logsRpcUrl]));
+      return;
+    }
     await pool(nodes, this.cfg.concurrency, async (node) => {
       const at = this.at(BigInt(block));
-      const sa = (await at.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'resolveName', args: [node] }).catch(() => ZERO_ADDR)) as Address;
-      if (sa && sa !== ZERO_ADDR && !acc.has(sa.toLowerCase())) {
-        const name = ((await at.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [sa] }).catch(() => '')) as string) || null;
-        acc.set(sa.toLowerCase(), await this.projectAgent(sa, name, node, block, attestations, true));
+      // `resolveName` answers the zero address for a node with no record and does not revert, so a FAILED read is not
+      // "absent": the node is recorded as unread and the run is incomplete — nothing of it is deleted or replaced.
+      try {
+        const sa = (await at.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'resolveName', args: [node] })) as Address;
+        if (sa && sa !== ZERO_ADDR && !acc.has(sa.toLowerCase())) {
+          const name = ((await at.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [sa] })) as string) || null;
+          acc.set(sa.toLowerCase(), await this.projectAgent(sa, name, node, block, attestations, true));
+        }
+      } catch (e) {
+        unread.push(node);
+        console.warn('[agent-indexer] a name node could not be read at block', block, '— the run is incomplete:', publicError(e, [this.cfg.rpcUrl, this.cfg.logsRpcUrl]));
       }
-      if (depth < this.cfg.maxDepth) await this.collect(node, depth + 1, block, attestations, acc);
+      if (depth < this.cfg.maxDepth) await this.collect(node, depth + 1, block, attestations, acc, unread);
     });
+  }
+
+  /** Every projection is read AT one block and stamped with it; the store's freshness guard compares those stamps, so
+   *  it is sound only if the stamp names the state that was read. ONE mechanism: the configured RPC must serve
+   *  `eth_call` at a block number. This asks it once before anything is read or written; an RPC that refuses fails the
+   *  run here, loudly, instead of each pinned read failing later and reading as "no such agent". */
+  private async requirePinnedReads(block: bigint): Promise<void> {
+    try {
+      await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [ZERO_ADDR], blockNumber: block });
+    } catch (e) {
+      throw new Error(`the RPC cannot serve contract reads at a block (eth_call at block ${block} failed) — the indexer needs an RPC that does; nothing was read or written: ${publicError(e, [this.cfg.rpcUrl, this.cfg.logsRpcUrl])}`);
+    }
   }
 
   /** Current chain head. */
@@ -331,6 +357,7 @@ export class DiscoveryIndexer {
    *  full-rebuilt, so one agent's projection never disturbs the rest. Idempotent (per-subject upsert). */
   async projectAgents(sas: Address[]): Promise<{ projected: string[]; custodyTokens: number; nodes: AgentNode[]; failed: string[]; rejected: Array<{ smartAgent: string; error: string }> }> {
     const latest = await this.client.getBlockNumber();
+    await this.requirePinnedReads(latest);
     const block = Number(latest);
     // G1 — the targeted path used to hand the attestation projector `new Map()` unconditionally, so
     // /project could never surface an attestation. Run the same bounded Attested-log sweep the batch run
@@ -380,19 +407,24 @@ export class DiscoveryIndexer {
    *  it, and the next full run (or scripts/rebuild-custody.ts) completes the replacement (fix-up 5). */
   async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[]; custodyNotReplaced: string | null }> {
     const latest = await this.client.getBlockNumber();
+    await this.requirePinnedReads(latest);
     const attestations = await this.prefetchAttestations(latest);
     const acc = new Map<string, AgentNode>();
-    for (const tld of this.cfg.tlds) await this.collect(namehash(tld), 1, Number(latest), attestations, acc);
+    const unread: Hex[] = [];
+    for (const tld of this.cfg.tlds) await this.collect(namehash(tld), 1, Number(latest), attestations, acc, unread);
     const nodes = [...acc.values()];
     const custodyTokens = await this.scanCustody(latest, nodes.map((n) => n.smartAgent as Address));
-    const custodyComplete = this.lastCustodyScanComplete && (nodes.length === 0 || custodyTokens.length > 0);
+    // A node that could not be read may be an agent with custodians: the full replacement waits for a run that read them all.
+    const custodyComplete = unread.length === 0 && this.lastCustodyScanComplete && (nodes.length === 0 || custodyTokens.length > 0);
     if (!custodyComplete) {
       console.warn(`[agent-indexer] custody scan INCOMPLETE (${custodyTokens.length} tokens for ${nodes.length} agents) — existing custody graph PRESERVED, not replaced. Fix the RPC and re-run (scripts/rebuild-custody.ts).`);
     }
     await this.store.upsert(nodes);
     if (custodyComplete) await this.store.setCustodyTokens(custodyTokens, latest);
     await this.store.flush();
-    const notReplaced = this.store.custodyNotReplaced ?? null;
+    const notReplaced = unread.length
+      ? `custody graph not replaced: ${unread.length} name node(s) could not be read at block ${latest}`
+      : (this.store.custodyNotReplaced ?? null);
     if (notReplaced) console.warn(`[agent-indexer] ${notReplaced} — existing custody graph PRESERVED. Re-run (or scripts/rebuild-custody.ts) to complete it.`);
     const { written, rejected, unwritten } = this.flushOutcome(nodes);
     return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten, custodyNotReplaced: notReplaced };

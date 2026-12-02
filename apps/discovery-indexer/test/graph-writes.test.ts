@@ -306,7 +306,8 @@ describe('the custody replacement agrees with the agent state the graph holds (a
     const g = seeded();
     vi.stubGlobal('fetch', graphDbFetch(g, (body) => (body.includes('DELETE { GRAPH') ? 503 : null)).fetch);
     const idx = new DiscoveryIndexer({ rpcUrl: 'https://rpc.invalid', logsRpcUrl: 'https://logs.invalid', chainId: CHAIN, tlds: [], attestLookback: 0, attestChunk: 1999, custodyWindow: 0, attestationRegistry: '0x' + '06'.repeat(20) } as never, new SparqlGraphStore('https://graphdb.invalid/statements', {}, QUERY));
-    const client = { getBlockNumber: async () => 100n, getLogs: async () => [], readContract: async () => { throw new Error('no chain'); } };
+    // The pinned-read probe is answered; no TLD is walked, so no other read is made.
+    const client = { getBlockNumber: async () => 100n, getLogs: async () => [], readContract: async (a: { functionName: string }) => { if (a.functionName === 'reverseResolveString') return ''; throw new Error('no chain'); } };
     Object.assign(idx as object, { client, logsClient: client });
     const r = await idx.run();
     expect(r.custodyNotReplaced).toMatch(/replacement request failed: 503/);
@@ -365,5 +366,94 @@ describe('the store describes its endpoint without credentials (fix-up 4 sweep)'
     const d = new SparqlGraphStore('https://u:PASSsecret1@graphdb.example/repositories/kb/statements?token=TOKENsecret2', { user: 'u', password: 'p' }).describe();
     expect(d).toContain('graphdb.example/repositories/kb/statements');
     expect(d).not.toMatch(/PASSsecret1|TOKENsecret2|token=/);
+  });
+});
+
+describe('a chain read the RPC could not make is unknown, never "no such agent" (fix-up 7, regression R7-1)', () => {
+  // Regression closed: the full run reads every name AT one block; an RPC that refuses `eth_call` with a block number
+  // made each read fail, the failure read as "no agent here", the run reported success and replaced the custody graph
+  // with an empty set. At 392d304 (latest-state reads) the same RPC kept the agent and its custody.
+  const OWNER = '0x' + 'ee'.repeat(20);
+  const NODE = '0x' + '77'.repeat(32);
+  const cfg = {
+    rpcUrl: 'https://rpc.invalid', logsRpcUrl: 'https://logs.invalid', chainId: CHAIN,
+    nameRegistry: '0x' + '01'.repeat(20), resolver: '0x' + '02'.repeat(20), nameResolver: '0x' + '03'.repeat(20),
+    registry: null, profileResolver: '0x' + '04'.repeat(20), relationship: '0x' + '05'.repeat(20), attestationRegistry: '0x' + '06'.repeat(20),
+    discoveryRegistryId: 'urn:x', tlds: ['me'], maxDepth: 1, concurrency: 1, attestLookback: 0, attestChunk: 1999, custodyWindow: 0,
+  };
+  async function seeded() {
+    const { custodyToken } = await import('../src/custody.js');
+    const g = new MiniGraph();
+    const tok = custodyToken(OWNER, A) as `0x${string}`;
+    g.update(`INSERT DATA { <${agentIri(CHAIN, A)}> <${PREDICATE.blockNumber}> 50 . <${agentIri(CHAIN, A)}> <${PREDICATE.name}> "aaaa.me" . GRAPH <${CUSTODY_GRAPH}> { <${custodyMemberIri(tok)}> a <https://agenticprimitives.dev/ns/core#CustodyMember> } }`);
+    return { g, member: custodyMemberIri(tok) };
+  }
+  /** A fake chain with one name under `.me` resolving to A. `pinned` decides whether a read AT a block is served. */
+  async function indexer(opts: { pinned: boolean; failResolveOnce?: boolean }) {
+    const { DiscoveryIndexer } = await import('../src/indexer.js');
+    const idx = new DiscoveryIndexer(cfg as never, new SparqlGraphStore('https://graphdb.invalid/statements', {}, QUERY));
+    let failed = false;
+    const client = {
+      getBlockNumber: async () => 100n,
+      getCode: async () => '0x6001',
+      getLogs: async (a: { address?: string; event: { name: string } }) => (a.address && a.event.name === 'CustodianAdded' ? [{ args: { owner: OWNER } }] : []),
+      readContract: async (a: { functionName: string; args: string[]; blockNumber?: bigint }) => {
+        if (a.blockNumber !== undefined && !opts.pinned) throw new Error('eth_call: block number parameter is not supported');
+        switch (a.functionName) {
+          case 'childLabelhashes': return [NODE];
+          case 'childNode': return NODE;
+          case 'resolveName':
+            if (opts.failResolveOnce && !failed) { failed = true; throw new Error('upstream timeout'); }
+            return A;
+          case 'reverseResolveString': return a.args[0] === A ? 'aaaa.me' : '';
+          default: throw new Error('not on this fake chain');
+        }
+      },
+    };
+    Object.assign(idx as object, { client, logsClient: client });
+    return idx;
+  }
+
+  it('an RPC that refuses reads at a block: the agent and its custody stay, the run fails and says why', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { g, member } = await seeded();
+    const db = graphDbFetch(g);
+    vi.stubGlobal('fetch', db.fetch);
+    const outcome = await (await indexer({ pinned: false })).run().then((r) => r, (e: unknown) => e as Error);
+    // The base-behaviour property: nothing that was indexed is lost.
+    expect(g.triples(CUSTODY_GRAPH).map(([s]) => s)).toEqual([member]);
+    expect(g.objects(agentIri(CHAIN, A), PREDICATE.name)).toEqual(['aaaa.me']);
+    // And the run is not a success: it stopped before any write, naming the cause.
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toMatch(/cannot serve contract reads at a block/);
+    expect(db.bodies).toEqual([]);
+  });
+
+  it('the targeted projection refuses the same RPC before it reads anything', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', graphDbFetch(new MiniGraph()).fetch);
+    await expect((await indexer({ pinned: false })).projectAgents([A] as never)).rejects.toThrow(/cannot serve contract reads at a block/);
+  });
+
+  it('one name read that fails mid-run: the custody graph is not replaced and the run reports it', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { g, member } = await seeded();
+    vi.stubGlobal('fetch', graphDbFetch(g).fetch);
+    const r = await (await indexer({ pinned: true, failResolveOnce: true })).run();
+    expect(g.triples(CUSTODY_GRAPH).map(([s]) => s)).toEqual([member]);
+    expect(r.custodyNotReplaced).toMatch(/could not be read at block 100/);
+  });
+
+  it('control: an RPC that serves reads at a block projects the agent and replaces custody with its token', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { g, member } = await seeded();
+    vi.stubGlobal('fetch', graphDbFetch(g).fetch);
+    const r = await (await indexer({ pinned: true })).run();
+    expect(r.custodyNotReplaced).toBeNull();
+    expect(r.count).toBe(1);
+    expect(g.triples(CUSTODY_GRAPH).map(([s]) => s)).toEqual([member]);
+    expect(g.objects(agentIri(CHAIN, A), PREDICATE.blockNumber)).toEqual(['100']);
   });
 });
