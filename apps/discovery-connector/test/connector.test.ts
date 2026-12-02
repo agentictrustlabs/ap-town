@@ -90,3 +90,15 @@ describe('spec 386 — the discovery connector', () => {
     expect(shapeService(LIGONIER).entry).toBe(LIGONIER);
   });
 });
+
+describe('the rate limiter fails closed (audit P9-9)', () => {
+  it('a limiter that errors refuses the request instead of letting it through', async () => {
+    const env = { ...registry([]), LIMITER: { limit: async () => { throw new Error('binding down'); } } };
+    const res = await rpc(env, { jsonrpc: '2.0', id: 1, method: 'ping' });
+    expect(res.status).toBe(503);
+  });
+  it('an over-budget caller is still 429, and a healthy limiter lets a ping through', async () => {
+    expect((await rpc({ ...registry([]), LIMITER: { limit: async () => ({ success: false }) } }, { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(429);
+    expect((await rpc({ ...registry([]), LIMITER: { limit: async () => ({ success: true }) } }, { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(200);
+  });
+});

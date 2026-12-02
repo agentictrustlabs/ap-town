@@ -55,7 +55,9 @@ app.get('/mcp', (c) => c.json({ error: 'this server is stateless: POST JSON-RPC 
 app.post('/mcp', async (c) => {
   const ip = c.req.header('cf-connecting-ip') ?? 'anon';
   if (c.env.LIMITER) {
-    const r = await c.env.LIMITER.limit({ key: ip }).catch(() => ({ success: true }));
+    // Fail CLOSED (audit P9-9): a limiter that cannot be asked is not a licence to spend the estate's model budget.
+    const r = await c.env.LIMITER.limit({ key: ip }).catch(() => null);
+    if (!r) return c.json({ jsonrpc: '2.0', id: null, error: { code: RPC_ERROR.INTERNAL_ERROR, message: 'temporarily unavailable — try again shortly' } }, 503);
     if (!r.success) return c.json({ jsonrpc: '2.0', id: null, error: { code: RPC_ERROR.INTERNAL_ERROR, message: 'rate limited — try again in a minute' } }, 429);
   }
   const raw = await c.req.text();
