@@ -11,7 +11,7 @@
 // WHAT THIS IS NOT: it is not an authorization decision. The knowledge base holds only public,
 // on-chain-derivable facts (ADR-0040) — a query here decides what is SHOWN, never what may be seen, and
 // nothing in this file may ever be cited as the reason something was disclosed (spec 357 §4).
-import { Generator, Parser } from 'sparqljs';
+import { Parser } from 'sparqljs';
 
 /** The most solutions any caller-written SELECT / CONSTRUCT / DESCRIBE may return (audit P9-8): enforced here
  *  on the parsed query, so a caller's own `LIMIT 1000000000` is lowered to it rather than honoured. */
@@ -66,7 +66,7 @@ export function decideKbQuery(query: string, allow: readonly KbQueryForm[]): KbQ
 
   let parsed: Record<string, unknown>;
   try {
-    parsed = new Parser().parse(q) as unknown as Record<string, unknown>;
+    parsed = parse(q);
   } catch (e) {
     // Refused, not repaired. A validator that fixes a query has silently answered a different one.
     return { ok: false, refusal: `not a valid SPARQL query: ${(e as Error).message.split('\n')[0]}` };
@@ -106,11 +106,72 @@ export function decideKbQuery(query: string, allow: readonly KbQueryForm[]): KbQ
   }
 
   const hasLimit = typeof parsed.limit === 'number';
-  let bounded = q;
-  if (form !== 'ASK') {
-    const limit = typeof parsed.limit === 'number' ? parsed.limit : undefined;
-    parsed.limit = limit === undefined ? KB_RESULT_CAP : Math.min(limit, KB_RESULT_CAP);
-    bounded = new Generator().stringify(parsed as never);
+  if (form === 'ASK' || (hasLimit && (parsed.limit as number) <= KB_RESULT_CAP)) return { ok: true, form, hasLimit, bounded: q };
+  const bounded = withCappedLimit(q, hasLimit);
+  // The query that runs must be the caller's apart from its LIMIT (audit P9-8): re-parsed and compared whole. A
+  // rewrite that cannot be shown equal is refused, never run as something the caller did not write.
+  const want = canonical({ ...parsed, limit: KB_RESULT_CAP });
+  let got = '';
+  try { if (bounded !== null) got = canonical(parse(bounded)); } catch { got = ''; }
+  if (got !== want) return { ok: false, refusal: `this query could not be bounded to LIMIT ${KB_RESULT_CAP}; add LIMIT ${KB_RESULT_CAP} (or lower) yourself` };
+  return { ok: true, form, hasLimit, bounded: bounded as string };
+}
+
+/** sparqljs numbers anonymous blank nodes from a module-wide counter; it is reset so that the same text always
+ *  parses to the same tree (the bounded query is compared with the caller's). */
+function parse(q: string): Record<string, unknown> {
+  const parser = new Parser() as InstanceType<typeof Parser> & { _resetBlanks?: () => void };
+  parser._resetBlanks?.();
+  return parser.parse(q) as unknown as Record<string, unknown>;
+}
+
+/** A syntax tree as text with object keys sorted, so two trees compare by content rather than key order. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+    : v));
+}
+
+/**
+ * The caller's text with its top-level LIMIT set to the cap: the number replaced when there is one, otherwise
+ * `LIMIT <cap>` placed after the solution modifiers (before a trailing VALUES block). Only the text outside strings,
+ * IRIs and comments, at brace and bracket depth 0, is the top level — a subquery's LIMIT is inside braces. The text
+ * is edited, not re-generated: sparqljs's generator does not round-trip every query its parser accepts (two HAVING
+ * conditions come back as one bracket the parser refuses). Returns null when no edit point is found.
+ */
+function withCappedLimit(q: string, hasLimit: boolean): string | null {
+  const words: { word: string; start: number; end: number }[] = [];
+  let depth = 0;
+  for (let i = 0; i < q.length;) {
+    const ch = q[i];
+    if (ch === '#') { const nl = q.indexOf('\n', i); i = nl < 0 ? q.length : nl; continue; }
+    if (ch === '"' || ch === "'") {
+      const long = q.startsWith(ch.repeat(3), i);
+      const close = long ? ch.repeat(3) : ch;
+      let j = i + close.length;
+      while (j < q.length && !q.startsWith(close, j)) j += q[j] === '\\' ? 2 : 1;
+      i = j + close.length;
+      continue;
+    }
+    if (ch === '<') {
+      const iri = /^<[^<>"{}|^`\\\u0000-\u0020]*>/.exec(q.slice(i));
+      if (iri) { i += iri[0].length; continue; }
+      i += 1; continue;
+    }
+    if (ch === '{' || ch === '(' || ch === '[') { depth += 1; i += 1; continue; }
+    if (ch === '}' || ch === ')' || ch === ']') { depth -= 1; i += 1; continue; }
+    const run = /^[^\s{}()\[\]<>"'#,;=!&|*+\/^]+/.exec(q.slice(i));
+    if (run) { if (depth === 0) words.push({ word: run[0], start: i, end: i + run[0].length }); i += run[0].length; continue; }
+    i += 1;
   }
-  return { ok: true, form, hasLimit, bounded };
+  const kw = (w: string) => words.findIndex((t) => t.word.toUpperCase() === w);
+  if (hasLimit) {
+    const at = kw('LIMIT');
+    const n = words[at + 1];
+    if (at < 0 || !n || !/^\d+$/.test(n.word)) return null;
+    return q.slice(0, n.start) + String(KB_RESULT_CAP) + q.slice(n.end);
+  }
+  const values = kw('VALUES');
+  if (values >= 0) return `${q.slice(0, words[values].start)}LIMIT ${KB_RESULT_CAP} ${q.slice(words[values].start)}`;
+  return `${q}\nLIMIT ${KB_RESULT_CAP}`;
 }
