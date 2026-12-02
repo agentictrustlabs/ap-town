@@ -1,7 +1,10 @@
 # demo-discovery-indexer — targeted-projection HTTP trigger (POST /project). The batch `pnpm index` run
 # stays a Node script; this Worker exposes only the on-create projection the home calls.
 # Secrets (wrangler secret put): GRAPHDB_USER, GRAPHDB_PASSWORD, RPC_URL (funded RPC recommended).
+# INDEXER_TOKEN (secret): the bearer the mutating routes (POST /project, /shelf, /watch) require; unset ⇒ they refuse everyone. Binding-only: no workers.dev hostname.
 name = "demo-discovery-indexer"
+workers_dev = false
+preview_urls = false
 main = "src/worker.ts"
 compatibility_date = "2024-11-01"
 compatibility_flags = ["nodejs_compat"]
@@ -54,6 +57,8 @@ id = "fc19d6789ce34373b6a759c819129434"
 # ─────────────────────────────────────────────────────────────────────────────────────────────────
 [env.faithnet]
 name = "demo-discovery-indexer-faithnet"
+workers_dev = false
+preview_urls = false
 
 [env.faithnet.vars]
 GRAPHDB_URL = "https://graphdb.agentkg.io/repositories/smart-agents-faithnet/statements"
@@ -170,6 +175,8 @@ service = "coach-assist-runtime"   # estate coach-assist
 # ─────────────────────────────────────────────────────────────────────────────────────────────────
 [env.hopenet]
 name = "hopechain-discovery-indexer"
+workers_dev = false
+preview_urls = false
 
 [env.hopenet.vars]
 GRAPHDB_URL = "https://graphdb.agentkg.io/repositories/smart-agents-hopechain/statements"

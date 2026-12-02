@@ -6,8 +6,9 @@
 // batch indexer, scoped to the given SAs and writing INCREMENTALLY (it never disturbs other agents).
 //
 // ADR-0040: only PUBLIC, on-chain-derivable facts reach the KB, and only for SAs that actually reverse-
-// resolve to a name — so the endpoint can be open: a caller can at most make the KB reflect on-chain truth
-// for a real named agent (bounded to AGENTS_MAX per call). Holds GraphDB WRITE creds as Worker secrets.
+// resolve to a name. The mutating routes are NOT open (audit P9-3): each call costs chain reads, an outbound crawl,
+// a GraphDB write and an embedding on the town's accounts, so they require the INDEXER_TOKEN bearer. Holds GraphDB
+// WRITE creds as Worker secrets.
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import type { Address } from 'viem';
@@ -19,6 +20,9 @@ import { isShelfHint, projectShelfEntry, type ShelfDeps, type ShelfHint, type Sh
 interface Fetcher { fetch(input: Request | string, init?: RequestInit): Promise<Response> }
 interface KV { get(key: string): Promise<string | null>; put(key: string, value: string): Promise<void> }
 interface Env {
+  /** Shared secret the callers of the mutating routes (/project, /shelf, /watch) present as `Authorization: Bearer`.
+   *  Unset ⇒ those routes refuse every caller (fail closed). The cron and the queue do not come through HTTP. */
+  INDEXER_TOKEN?: string;
   GRAPHDB_URL: string;
   GRAPHDB_USER?: string;
   GRAPHDB_PASSWORD?: string;
@@ -71,6 +75,7 @@ function registryFromEnv(v: string | undefined, fallback: string): Address | nul
 
 const AGENTS_MAX = 20;
 const CURSOR_KEY = 'watch:lastBlock';
+const RETRY_KEY = 'watch:retry';
 
 const store = (env: Env) => new SparqlGraphStore(env.GRAPHDB_URL, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD });
 
@@ -81,14 +86,19 @@ async function watchTick(env: Env): Promise<{ ok: true; from: string; to: string
     const idx = new DiscoveryIndexer(cfg(env), store(env));
     const latest = await idx.head();
     const last = await env.INDEXER_STATE?.get(CURSOR_KEY);
+    const owedRaw = await env.INDEXER_STATE?.get(RETRY_KEY);
     const from = last ? BigInt(last) + 1n : latest; // first run: watch forward only
     if (from > latest) return { ok: true, from: from.toString(), to: latest.toString(), affected: 0, projected: [] };
     const max = BigInt(env.WATCH_MAX_BLOCKS ?? '20000');
     const to = from + max > latest ? latest : from + max;
-    const sas = (await idx.scanEvents(from, to)).slice(0, AGENTS_MAX); // bound per-tick projection work
+    // Agents whose projection failed on an earlier tick are retried first; the cursor still advances past them
+    // (one bad agent must not pin the whole town's index, audit P9-4) and they stay on the retry list until they project.
+    const owed = ((): string[] => { try { return JSON.parse(owedRaw ?? '[]') as string[]; } catch { return []; } })();
+    const sas = [...new Set([...owed, ...(await idx.scanEvents(from, to))])].slice(0, AGENTS_MAX) as Address[]; // bound per-tick projection work
     const r = sas.length ? await idx.projectAgents(sas) : null;
     const projected = r?.projected ?? [];
     if (r?.nodes.length) await agentPassages(env, r.nodes);
+    if (r) await env.INDEXER_STATE?.put(RETRY_KEY, JSON.stringify(r.failed.slice(0, 200)));
     await env.INDEXER_STATE?.put(CURSOR_KEY, to.toString());
     return { ok: true, from: from.toString(), to: to.toString(), affected: sas.length, projected };
   } catch (e) {
@@ -173,8 +183,32 @@ async function shelf(env: Env, hint: ShelfHint): Promise<ShelfOutcome | { status
   return projectShelfEntry(deps, hint);
 }
 
+/** Constant-time string equality (length is not secret here: the token is a fixed-length random value). */
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+/** Bearer check for the mutating routes; no configured token refuses everyone. */
+export function callerRefusal(env: Pick<Env, 'INDEXER_TOKEN'>, authorization: string | undefined): { status: 401 | 503; error: string } | null {
+  const want = env.INDEXER_TOKEN?.trim();
+  if (!want) return { status: 503, error: 'INDEXER_TOKEN is not configured — the mutating routes are closed' };
+  const m = /^Bearer\s+(.+)$/i.exec(authorization ?? '');
+  if (!m || !safeEqual(m[1]!.trim(), want)) return { status: 401, error: 'unauthorized' };
+  return null;
+}
+
 const app = new Hono<{ Bindings: Env }>();
 app.use('*', cors());
+for (const route of ['/project', '/shelf', '/watch']) {
+  app.use(route, async (c, next) => {
+    if (c.req.method === 'OPTIONS') return next();
+    const refused = callerRefusal(c.env, c.req.header('authorization'));
+    return refused ? c.json({ ok: false, error: refused.error }, refused.status) : next();
+  });
+}
 app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-indexer' }));
 
 app.post('/project', async (c) => {
@@ -189,8 +223,7 @@ app.post('/project', async (c) => {
   }
 });
 
-// Spec 413 — re-observe ONE shelf document now (what the queue consumer does per hint). Open like /project: a caller can
-// at most make the public tier agree with what the owner's own public lane serves and her signature says.
+// Spec 413 — re-observe ONE shelf document now (what the queue consumer does per hint). Bearer-gated like /project.
 app.post('/shelf', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as unknown;
   if (!isShelfHint(body)) return c.json({ ok: false, error: '{owner: 0x…, entryId} required' }, 400);
