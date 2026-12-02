@@ -56,10 +56,20 @@ describe('the registry passes the two public KB reads through to the private rea
   });
 
   it('refuses an oversize body or a missing query before calling the reader', async () => {
-    expect((await post('/kb/query', { query: 'SELECT * WHERE { ?s ?p ?o } #' + 'x'.repeat(40_000) })).status).toBe(413);
+    expect((await post('/kb/query', { query: 'SELECT * WHERE { ?s ?p ?o } #' + 'x'.repeat(300_000) })).status).toBe(413);
     expect((await post('/kb/query', { query: '' })).status).toBe(400);
     expect((await post('/kb/retrieve', 'not json')).status).toBe(400);
     expect(bindingCalls).toEqual([]);
+  });
+
+  it('a valid aggregate query over 32 KiB (500 VALUES IRIs) is answered, not refused (fix-up 7, regression R7-4)', async () => {
+    // At 392d304 the reader answered this query; fix-up 2's 32 KiB request cap answered 413.
+    const values = Array.from({ length: 500 }, (_, i) => `<urn:ap:agent:eip155:34348:0x${i.toString(16).padStart(40, '0')}>`).join(' ');
+    const query = `PREFIX ap: <https://agenticprimitives.dev/ns/core#> SELECT (COUNT(?a) AS ?n) WHERE { VALUES ?a { ${values} } ?a ap:smartAgent ?sa ; ap:name ?name ; ap:blockNumber ?b . FILTER(?b > 0) } LIMIT 1`;
+    expect(new TextEncoder().encode(JSON.stringify({ query })).byteLength).toBeGreaterThan(32 * 1024);
+    const res = await post('/kb/query', { query });
+    expect(res.status).toBe(200);
+    expect(graphdb).toHaveLength(1);
   });
 
   it('reaches the reader only through the binding: none bound ⇒ 503, no network fetch', async () => {
@@ -107,7 +117,7 @@ describe('the pass-through bounds the upload while reading it (fix-up 3)', () =>
     const { body, seen } = stream(10 * 1024 * 1024);
     const res = await postStream('/kb/query', body);
     expect(res.status).toBe(413);
-    expect(seen.bytes).toBeLessThanOrEqual(32 * 1024 + 64 * 1024); // the cap, plus at most the chunk that crossed it
+    expect(seen.bytes).toBeLessThanOrEqual(256 * 1024 + 64 * 1024); // the cap, plus at most the chunk that crossed it
     expect(bindingCalls).toEqual([]);
   });
 

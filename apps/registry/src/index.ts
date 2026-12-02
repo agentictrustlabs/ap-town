@@ -809,8 +809,10 @@ app.post('/custody', async (c) => {
 // vocabulary, LIMIT lowered to its cap, its own 15 s query deadline) and runs on every request that arrives this way —
 // one guard, in the one place every caller reaches, rather than a second copy here that could drift from it. Only the
 // fields a read takes are forwarded; the reader's status and answer come back as they are.
-/** Largest request body a pass-through reads. A KB query is text a person or a gate wrote; 32 KiB is generous. */
-const KB_BODY_MAX_BYTES = 32 * 1024;
+/** Largest request body a pass-through reads. The reader sets no bound of its own on a query's text, and a valid
+ *  aggregate query (a few hundred `VALUES` IRIs) passes 32 KiB, so the bound is 256 KiB: a pass-through never refuses
+ *  a query the reader would answer (fix-up 7). The deadline below bounds the time the upload may take. */
+const KB_BODY_MAX_BYTES = 256 * 1024;
 /** A little over the reader's own 15 s query deadline, so the reader's answer (or its refusal) arrives first. */
 const KB_DEADLINE_MS = 16_000;
 /** Read at most `max` bytes of `req`'s body, whether or not it declares a length: a body that crosses the cap stops
