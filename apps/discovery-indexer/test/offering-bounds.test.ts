@@ -88,14 +88,36 @@ describe('an offering past a bound is refused alone and reported; its indexed no
     expect(facet.refusedChildren?.[0]?.reason).toMatch(/257 entries, over 256/);
   });
 
-  it('a skillId past its bound cannot be named: the list is unknown (every indexed offering kept), reported', async () => {
+  it('a skillId past its bound refuses that offering only; its valid sibling is written and its indexed node kept (fix-up 8, regression R8-2)', async () => {
+    // At 392d304 the sibling was indexed; fix-up 7 made the whole list unknown, so the sibling was never published.
     const g = new MiniGraph();
-    const kept = prior(g, 'a', 'kept');
-    const facet = await project({ agentId: SA, offerings: [{ skillId: 'b' }, { skillId: 'k'.repeat(4097) }] });
-    expect(facet.children).toBeUndefined();
-    expect(facet.refusedChildren).toEqual([{ iri: null, reason: expect.stringMatching(/skillId is 4097 characters, over 4096/) }]);
+    const longId = 'k'.repeat(4097);
+    const kept = prior(g, longId, 'indexed before');
+    const gone = prior(g, 'withdrawn', 'no longer served');
+    const facet = await project({ agentId: SA, offerings: [{ skillId: 'b', name: 'sibling' }, { skillId: longId }] });
+    expect(facet.present).toBe(true);
+    expect(facet.refusedChildren).toEqual([{ iri: kept, reason: expect.stringMatching(/skillId is 4097 characters, over 4096/) }]);
     const store = await write(g, facet);
     expect(store.rejected).toEqual([]);
-    expect(g.objects(AG, PREDICATE.hasOffering)).toEqual([kept]);
+    expect(g.objects(offeringIri(CHAIN, SA, 'b'), PREDICATE.offeringName)).toEqual(['sibling']);
+    expect(g.objects(AG, PREDICATE.hasOffering).sort()).toEqual([kept, offeringIri(CHAIN, SA, 'b')].sort());
+    expect(g.objects(kept, PREDICATE.offeringDescription)).toEqual(['indexed before']);
+    expect(g.objects(gone, PREDICATE.offeringDescription)).toEqual([]);
+  });
+
+  it('a skillId whose node cannot even be named: the sibling is written, whatever is stored for it is untouched, it is reported (R8-2)', async () => {
+    const g = new MiniGraph();
+    const hugeId = 'h'.repeat(9000);
+    const stored = prior(g, hugeId, 'written before the bound');
+    expect(stored.length).toBeGreaterThan(8192);
+    const gone = prior(g, 'withdrawn', 'no longer served');
+    const facet = await project({ agentId: SA, offerings: [{ skillId: 'b', name: 'sibling' }, { skillId: hugeId }] });
+    expect(facet.refusedChildren).toEqual([{ iri: null, reason: expect.stringMatching(/skillId is 9000 characters, over 4096/) }]);
+    const store = await write(g, facet);
+    expect(store.rejected).toEqual([]);
+    expect(g.objects(offeringIri(CHAIN, SA, 'b'), PREDICATE.offeringName)).toEqual(['sibling']);
+    expect(g.objects(AG, PREDICATE.hasOffering).sort()).toEqual([stored, offeringIri(CHAIN, SA, 'b')].sort());
+    expect(g.objects(stored, PREDICATE.offeringDescription)).toEqual(['written before the bound']);
+    expect(g.objects(gone, PREDICATE.offeringDescription)).toEqual([]);
   });
 });

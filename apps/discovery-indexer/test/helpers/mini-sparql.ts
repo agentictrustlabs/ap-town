@@ -1,5 +1,5 @@
 // A small in-memory SPARQL 1.1 UPDATE evaluator, for tests only: enough of the algebra (BGP, GRAPH, group FILTERs
-// with = != < > <= >= && || ! BOUND IN NOT IN, [NOT] EXISTS; INSERT DATA, DELETE/INSERT … WHERE, DROP GRAPH) to run the exact
+// with = != < > <= >= && || ! BOUND IN NOT IN STR STRLEN, [NOT] EXISTS; INSERT DATA, DELETE/INSERT … WHERE, DROP GRAPH) to run the exact
 // updates the store sends and look at the graph they leave — so a test asserts what the data IS after a write, not
 // what the update text looks like. The parser is the reader app's own `sparqljs` (no new dependency).
 import { createRequire } from 'node:module';
@@ -104,6 +104,11 @@ export class MiniGraph {
         if (!x) return false;
         const hit = (a[1] as Term[]).some((y) => key(y) === key(x));
         return e.operator === 'in' ? hit : !hit;
+      }
+      case 'str': { const x = this.expr(a[0], b, graph) as Term | undefined; return x ? { termType: 'Literal', value: x.value } : undefined; }
+      case 'strlen': {
+        const x = this.expr(a[0], b, graph) as Term | undefined;
+        return x ? { termType: 'Literal', value: String([...x.value].length), datatype: { value: XSD + 'integer' } } : undefined;
       }
       case '!': return !truthy(this.expr(a[0], b, graph));
       case '&&': return truthy(this.expr(a[0], b, graph)) && truthy(this.expr(a[1], b, graph));

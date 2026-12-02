@@ -14,6 +14,7 @@ import {
   AGENT_TYPE_PRED, SERVICE_ROLE_PRED, agentTypeConcept,
 } from './ontology.js';
 import type { ProjectedChildNode, ProjectedFacet } from './store.js';
+import { iri } from './sparql-terms.js';
 
 void RESOLVER_ABI;
 
@@ -375,6 +376,10 @@ function overBound(o: CardOffering): string | null {
   }
   return null;
 }
+/** `v` when it is expressible as an IRI term, else null. */
+function nameable(v: string): string | null {
+  try { iri(v); return v; } catch { return null; }
+}
 export const cardInstant = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 4e12 ? Math.floor(v) : undefined);
 
 const CRAWL_TIMEOUT_MS = 5000;
@@ -439,22 +444,18 @@ const offerings: FacetProjector = {
       // Every entry must name its skill: an entry without a usable `skillId` cannot be indexed, and a list with one
       // dropped is a partial list — "unknown", never a replacement that deletes the children it would have kept.
       if (!list.every((o) => typeof o.skillId === 'string' && o.skillId.trim())) return unknown(`crawl ${shown} → an offering has no usable skillId`);
-      // An offering whose skillId is past the bound cannot be named, so neither can the node it may already have: the
-      // whole list is unknown (every indexed offering kept), and the refusal is reported.
-      const unnamed = list.find((o) => (o.skillId as string).length > SKILL_ID_MAX);
-      if (unnamed) {
-        const reason = `an offering's skillId is ${(unnamed.skillId as string).length} characters, over ${SKILL_ID_MAX}`;
-        return { ...unknown(`crawl ${shown} → ${reason}; the indexed offerings are kept`), refusedChildren: [{ iri: null, reason }] };
-      }
       const observedAt = cardInstant(card.observedAt) ?? Math.floor(Date.now() / 1000);
       const cardDigest = await digestOf(text);
       // An offering past a bound is refused alone: it is not written, its indexed node (if any) is kept, and it is
-      // reported; the agent and its other offerings are written.
+      // reported; the agent and its other offerings are written. A skillId past its bound is the same (audit R8-2): its
+      // node is named by the IRI it would have, and when even that IRI is not expressible (`iri: null`) the store keeps
+      // every child node it could not have named.
       const refusedChildren = list.flatMap((o) => {
-        const reason = overBound(o);
-        return reason ? [{ iri: offeringIri(chainId, sa, o.skillId as string), reason: `offering ${(o.skillId as string).slice(0, 80)}: ${reason}` }] : [];
+        const id = o.skillId as string;
+        const reason = id.length > SKILL_ID_MAX ? `skillId is ${id.length} characters, over ${SKILL_ID_MAX}` : overBound(o);
+        return reason ? [{ iri: nameable(offeringIri(chainId, sa, id)), reason: `offering ${id.slice(0, 80)}: ${reason}` }] : [];
       });
-      const accepted = list.filter((o) => !overBound(o));
+      const accepted = list.filter((o) => (o.skillId as string).length <= SKILL_ID_MAX && !overBound(o));
       const children: ProjectedChildNode[] = accepted.map((o) => {
         const data: Record<string, string | number | string[]> = {
           [PREDICATE.skillId]: cardText(o.skillId)!,

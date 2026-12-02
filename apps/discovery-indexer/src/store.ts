@@ -6,7 +6,7 @@
 import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { CLASS, NS, PREDICATE, agentIri } from './ontology.js';
-import { iri, lit, num, bool, term, isIriRef } from './sparql-terms.js';
+import { iri, lit, num, bool, term, isIriRef, IRI_MAX } from './sparql-terms.js';
 import { CUSTODY_GRAPH, CUSTODY_MEMBER_CLASS, custodyMemberIri } from './custody.js';
 import { redactUrl } from './errors.js';
 import { clip } from '@ap-town/redact';
@@ -169,13 +169,14 @@ export { lit, iri, isIriRef };
 
 /** Every statement ONE agent projects, built only from the term constructors (iri/lit/num/term). Throws if any
  *  value is not expressible — the caller drops that agent alone. */
-function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; freshChildren: Array<[string, string]>; childNodes: Array<{ node: string; triples: string[] }>; keptChildren: string[] } {
+function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; freshChildren: Array<[string, string]>; childNodes: Array<{ node: string; triples: string[] }>; keptChildren: string[]; keepUnnameable: boolean } {
   if (!Number.isInteger(n.chainId)) throw new Error('chainId is not an integer');
   const sIri = agentIri(n.chainId, n.smartAgent);
   const s = iri(sIri);
   const freshChildren: Array<[string, string]> = [];
   const childNodes: Array<{ node: string; triples: string[] }> = [];
   const keptChildren: string[] = [];
+  let keepUnnameable = false;
   const t = [`${s} a ${iri(CLASS.Agent)} .`, `${s} ${iri(PREDICATE.smartAgent)} ${lit(n.smartAgent)} .`];
   if (n.kindClass) t.push(`${s} a ${iri(n.kindClass)} .`); // agent-kind subclass, when declared on-chain
   if (n.derivedClass) t.push(`${s} a ${iri(n.derivedClass)} .`); // derived type (spec 346), when declared on-chain
@@ -196,7 +197,10 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
     // First-class child nodes: own subject, typed, linked from the agent. A defined `children` array (even empty)
     // marks a SUCCESSFUL read → that link predicate is refreshed; `undefined` is "unknown" and preserves (ADR-0013).
     if (Array.isArray(f.children)) {
-      for (const r of f.refusedChildren ?? []) if (r.iri) keptChildren.push(iri(r.iri));
+      for (const r of f.refusedChildren ?? []) {
+        if (r.iri) keptChildren.push(iri(r.iri));
+        else keepUnnameable = true;
+      }
       for (const c of f.children) freshChildren.push([c.linkPredicate, s]);
       if (f.childLink) freshChildren.push([f.childLink, s]);
       for (const c of f.children) {
@@ -213,7 +217,7 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
       }
     }
   }
-  return { subject: s, triples: t, freshChildren, childNodes, keptChildren };
+  return { subject: s, triples: t, freshChildren, childNodes, keptChildren, keepUnnameable };
 }
 
 /** The repository a GraphDB / RDF4J `…/statements` update URL belongs to, or null when the URL's PATH does not end in
@@ -301,7 +305,10 @@ export class SparqlGraphStore implements AboxStore {
           //     CLI-populated offerings). A relationship edge node is SHARED by both endpoints: each endpoint owns only
           //     its own `ofAgent` on it, so the other endpoint's `ofAgent` is never deleted here (fix-up 2).
           //     A child the read refused (a value past a bound) keeps its node and link as indexed (fix-up 7).
-          const kept = built.keptChildren.length ? ` FILTER(?c NOT IN (${built.keptChildren.join(', ')}))` : '';
+          //     A refused child whose IRI cannot be expressed (`iri: null`) cannot be named either: every child node this
+          //     store could not have named (an IRI past the bound) is then left as it is (audit R8-2).
+          const kept = (built.keptChildren.length ? ` FILTER(?c NOT IN (${built.keptChildren.join(', ')}))` : '')
+            + (built.keepUnnameable ? ` FILTER(STRLEN(STR(?c)) <= ${IRI_MAX})` : '');
           for (const link of new Set(built.freshChildren.map(([l]) => l))) {
             const lp = iri(link);
             stmts.push(`DELETE { ?c ?p ?o } WHERE { ${s} ${lp} ?c . ?c ?p ?o FILTER(?p != ${iri(PREDICATE.ofAgent)} || ?o = ${s})${kept} ${fresh} ${childFresh('?c')} }`);
