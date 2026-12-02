@@ -1,6 +1,7 @@
 // Shared by the collectors (spec 437 §4). Every sample names its source, its `asOf` and lag class (I2); a failed read is
 // `ok:false` + `error`, never zeros (I3). Nothing here acts (I8).
 import type { CostSampleV1, InfraPlatform, InfraResourceKind, InfraSampleV1, LagClass } from '@ap-town/town-model';
+import { clip } from '@ap-town/redact';
 
 export type FetchLike = typeof fetch;
 export const nowIso = (ms = Date.now()): string => new Date(ms).toISOString();
@@ -25,7 +26,7 @@ export async function readHttp(fetchImpl: FetchLike, url: string, init: RequestI
   try {
     const r = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     const text = await r.text();
-    if (!r.ok) return { ok: false, error: `answered ${r.status}${text ? `: ${text.split('\n')[0]!.slice(0, 160)}` : ''}`, status: r.status, headers: r.headers };
+    if (!r.ok) return { ok: false, error: `answered ${r.status}${text ? `: ${clip(text.split('\n')[0]!, 160)}` : ''}`, status: r.status, headers: r.headers };
     return { ok: true, data: text, status: r.status, headers: r.headers };
   } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
 }

@@ -5,6 +5,7 @@ import type { DiscoveryEnv } from '../ard-client.js';
 import { mintHandle, verifyHandle, type HandlePayloadV1 } from './handle.js';
 import { fetchCard, sendMessage, getTask, translateTask, sha256Hex, shownUrl, type GatewayIdentity } from './a2a-client.js';
 import { DISCOVERY_NOTE } from '../whitelabel.js';
+import { clip } from '@ap-town/redact';
 
 export interface GatewayEnv extends DiscoveryEnv {
   HANDLE_SECRET?: string;
@@ -45,7 +46,7 @@ async function traceFor(flowId: string, hop: string): Promise<{ traceId: string;
 }
 
 function logHop(flowId: string, hop: FlowHop): FlowHop {
-  console.log(`[flow ${flowId}] ${hop.hop} ${hop.ms}ms ${JSON.stringify({ ...(hop.request ?? {}), ...(hop.response ?? {}) }).slice(0, 400)}`);
+  console.log(`[flow ${flowId}] ${hop.hop} ${hop.ms}ms ${clip(JSON.stringify({ ...(hop.request ?? {}), ...(hop.response ?? {}) }), 400)}`);
   return hop;
 }
 

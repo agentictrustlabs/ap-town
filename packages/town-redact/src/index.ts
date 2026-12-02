@@ -1,26 +1,30 @@
 // ONE redaction rule for every process boundary of this repository: a Worker's responses, thrown errors and console
 // output, a Durable Object's console output, and a script's stdout/stderr and uncaught failures.
 //
-// What it guarantees: no value a process was CONFIGURED with as a secret — a token, a password, a private key, a
-// session wire — and no secret-bearing part of a configured URL (userinfo, a query value, a key-shaped path segment)
-// leaves the process through one of those boundaries. A configured URL that carries any secret part is reported as
-// scheme and host only. A URL that is not configured (a card URL from a public record, say) is left as it is apart from
-// any configured secret inside it.
+// What it guarantees: a value this process was CONFIGURED with as a secret does not leave the process through one of
+// those boundaries in any of the exact forms this code knows — the value itself, its URL-encoded and URL-decoded forms,
+// its JSON-escaped form, and the HTTP Basic base64 of a configured user/password pair. Matching is EXACT: a public value
+// that merely shares a prefix with a secret, or a configured URL's public parts, are never changed.
 //
-// What it does NOT do: decide what a route may say. Sites still choose what they return; this is the net under them,
-// so a new error path, an upstream error body that echoes its request URL, or a library error that carries the URL it
-// called cannot carry a configured secret out (audit fix-up 5). Secrets a process did not get from its configuration
-// (a key it generates and is meant to print) are not known here and are not touched.
+// What is a configured secret: a value whose configuration NAME matches the secret pattern below (`…TOKEN`,
+// `…PASSWORD`, `…_KEY`, …, not `…PUBLIC…`); a string under such a name inside a JSON-valued configuration
+// (`CLOUDFLARE_ACCOUNTS = [{"token": …}]`); a configured URL's password, a query value under a secret-shaped (or `k`)
+// parameter, and a key-shaped query value or path segment; and anything a script registers with `addRedactionConfig`.
+//
+// What it does NOT do: decide what a route may say, or defend against an upstream that TRANSFORMS a secret (re-encodes,
+// splits, hashes or truncates it) — only the exact forms above are recognised. A secret the process did not get from
+// its configuration, and did not register, is unknown here and is not touched.
 
 /** A configuration name whose value is itself a secret. `PUBLIC` names (a public key) are not. */
 const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|(^|_)KEY($|_)|AUTH|COOKIE|WIRE|MNEMONIC|SEED/i;
 const PUBLIC_NAME = /PUBLIC/i;
+/** A URL query parameter whose value is a credential (`?k=` is the chain gateway's token). */
+const SECRET_PARAM = /^(k|key|apikey|api_key|token|access_token|auth|sig|signature|secret|password|pass|pwd)$/i;
 const URL_VALUE = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
 /** Shorter values are not treated as needles: replacing a 3-letter value everywhere would mangle ordinary text, and a
  *  credential that short is not one. */
 const MIN = 6;
-/** How many leading characters of a secret identify it when the rest was cut off. */
-const PREFIX = 8;
+const REDACTED = '[redacted]';
 
 export interface Redactor {
   (text: string): string;
@@ -28,13 +32,17 @@ export interface Redactor {
   readonly needles: ReadonlyArray<readonly [string, string]>;
 }
 
-/** A path segment shaped like a key (an RPC provider's `/v2/<key>`): long, or long-ish with letters and digits. An
- *  account address is public and is not one. */
-const KEYLIKE = (seg: string): boolean => !/^0x[0-9a-f]{40}$/i.test(seg) && (seg.length >= 24 || (seg.length >= 16 && /\d/.test(seg) && /[a-z]/i.test(seg)));
+/** A URL part shaped like a key (an RPC provider's `/v2/<key>`, a `?apiKey=` value): long, opaque, letters AND digits,
+ *  no separators a slug or a sentence has. An account address or hash (`0x…`) is public and is not one. */
+const KEYLIKE = (seg: string): boolean =>
+  seg.length >= 20 && /^[A-Za-z0-9_~.-]+$/.test(seg) && /\d/.test(seg) && /[a-z]/i.test(seg) && !/^0x[0-9a-f]+$/i.test(seg) && (seg.match(/[-.]/g)?.length ?? 0) <= 1;
 
-function addVariants(out: Map<string, string>, needle: string, replacement: string): void {
+/** A secret and its exact encoded forms: URL-encoded, URL-decoded, JSON-escaped (and the JSON form of each). */
+function addVariants(out: Map<string, string>, needle: string): void {
   if (needle.length < MIN) return;
-  for (const v of [needle, safeEncode(needle), safeDecode(needle)]) if (v && v.length >= MIN && !out.has(v)) out.set(v, replacement);
+  const forms = new Set<string>();
+  for (const v of [needle, safeEncode(needle), safeDecode(needle)]) { forms.add(v); forms.add(JSON.stringify(v).slice(1, -1)); }
+  for (const v of forms) if (v.length >= MIN && !out.has(v)) out.set(v, REDACTED);
 }
 function safeEncode(s: string): string { try { return encodeURIComponent(s); } catch { return s; } }
 function safeDecode(s: string): string { try { return decodeURIComponent(s); } catch { return s; } }
@@ -42,72 +50,84 @@ function b64(s: string): string {
   try { return btoa(s); } catch { return ''; }
 }
 
-/** The needles a configured URL contributes: its secret parts, and — when it has any — the URL itself (and its forms
- *  without query, without a trailing slash) mapped to scheme + host. */
-function urlNeedles(out: Map<string, string>, raw: string, secretByName: boolean): void {
+/** The secret parts of a configured URL, each removed where it stands; the URL's public parts are left as they are. */
+function urlNeedles(out: Map<string, string>, raw: string): void {
   let u: URL;
   try { u = new URL(raw); } catch { return; }
-  const parts: string[] = [];
-  if (u.username) parts.push(u.username);
-  if (u.password) parts.push(u.password);
-  for (const pair of u.search.replace(/^\?/, '').split('&')) {
-    const v = pair.slice(pair.indexOf('=') + 1);
-    if (pair.includes('=') && v) parts.push(v);
+  if (u.password) {
+    addVariants(out, u.password);
+    addVariants(out, b64(`${safeDecode(u.username)}:${safeDecode(u.password)}`));
   }
-  if (u.hash.length > 1) parts.push(u.hash.slice(1));
-  for (const seg of u.pathname.split('/')) if (seg && KEYLIKE(safeDecode(seg))) parts.push(seg);
-  if (!parts.length && !secretByName) return;
-  const origin = `${u.protocol}//${u.host}`;
-  const forms = new Set<string>([raw, raw.replace(/\/+$/, ''), u.toString(), `${origin}${u.pathname}${u.search}`, `${origin}${u.pathname}`, `${u.host}${u.pathname}${u.search}`, `${u.host}${u.pathname}`]);
-  for (const f of forms) if (f !== origin && f !== `${origin}/` && f !== u.host && f !== `${u.host}/`) addVariants(out, f, origin);
-  if (u.username && u.password) addVariants(out, b64(`${safeDecode(u.username)}:${safeDecode(u.password)}`), '[redacted]');
-  for (const p of parts) addVariants(out, p, '[redacted]');
+  for (const pair of u.search.replace(/^\?/, '').split('&')) {
+    const at = pair.indexOf('=');
+    if (at < 0) continue;
+    const name = safeDecode(pair.slice(0, at));
+    const v = pair.slice(at + 1);
+    if (v && (SECRET_PARAM.test(name) || (SECRET_NAME.test(name) && !PUBLIC_NAME.test(name)) || KEYLIKE(safeDecode(v)))) addVariants(out, v);
+  }
+  for (const seg of u.pathname.split('/')) if (seg && KEYLIKE(safeDecode(seg))) addVariants(out, seg);
 }
 
-/** The redactor for one process's configuration: a Worker's `env`, or `process.env` for a script. Bindings (objects)
- *  are ignored; every string value is examined. */
-export function redactorFor(config: Readonly<Record<string, unknown>> | undefined | null): Redactor {
-  const out = new Map<string, string>();
-  const entries = Object.entries(config ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].trim().length > 0);
-  for (const [name, rawValue] of entries) {
-    const value = rawValue.trim();
-    const secret = SECRET_NAME.test(name) && !PUBLIC_NAME.test(name);
-    if (URL_VALUE.test(value)) urlNeedles(out, value, secret);
-    if (secret) {
-      addVariants(out, value, '[redacted]');
-      if (value !== rawValue) addVariants(out, rawValue, '[redacted]');
-    }
+type Config = Readonly<Record<string, unknown>> | ReadonlyArray<readonly [string, unknown]>;
+
+/** One configured name/value: its needles, and — for a JSON-valued configuration — those of every string in it, each
+ *  judged by its own key's name. */
+function addEntry(out: Map<string, string>, name: string, rawValue: string, depth: number): void {
+  const value = rawValue.trim();
+  if (!value) return;
+  const secret = SECRET_NAME.test(name) && !PUBLIC_NAME.test(name);
+  if (URL_VALUE.test(value)) urlNeedles(out, value);
+  if (secret) {
+    addVariants(out, value);
+    if (value !== rawValue) addVariants(out, rawValue);
   }
+  if (depth < 6 && /^[[{]/.test(value)) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(value); } catch { return; }
+    walk(out, name, parsed, depth + 1);
+  }
+}
+function walk(out: Map<string, string>, name: string, v: unknown, depth: number): void {
+  if (typeof v === 'string') addEntry(out, name, v, depth);
+  else if (Array.isArray(v)) for (const x of v) walk(out, name, x, depth);
+  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(out, k, x, depth);
+}
+
+/** The redactor for one process's configuration: a Worker's `env`, or `process.env` for a script, as a record or as
+ *  name/value pairs (a name may repeat). Bindings (objects) are ignored; every string value is examined. */
+export function redactorFor(config: Config | undefined | null): Redactor {
+  const out = new Map<string, string>();
+  const pairs: Array<readonly [string, unknown]> = Array.isArray(config) ? [...(config as ReadonlyArray<readonly [string, unknown]>)] : Object.entries(config ?? {});
+  const entries = pairs.filter((e): e is readonly [string, string] => typeof e[1] === 'string' && e[1].trim().length > 0);
+  for (const [name, value] of entries) addEntry(out, name, value, 0);
   // HTTP Basic credentials built from a configured user and password pair (`X_USER` + `X_PASSWORD`).
-  const byName = new Map(entries);
   for (const [name, pass] of entries) {
     const m = /^(.*?)(PASSWORD|PASSWD|PASS)$/i.exec(name);
     if (!m) continue;
-    for (const u of ['USER', 'USERNAME']) {
-      const user = byName.get(`${m[1]}${u}`);
-      if (user) addVariants(out, b64(`${user}:${pass}`), '[redacted]');
-    }
+    for (const [uname, user] of entries) if (uname === `${m[1]}USER` || uname === `${m[1]}USERNAME`) addVariants(out, b64(`${user}:${pass}`));
   }
   const needles = [...out.entries()].sort((a, b) => b[0].length - a[0].length);
-  // A secret cut short by a site that truncates its text (`.slice(0, 200)` of an upstream body) is still a secret: any
-  // run of at least PREFIX leading characters of a secret is removed too. Only opaque secrets — a URL's leading
-  // characters are its public origin, which stays.
-  const opaque = needles.filter(([n, r]) => r === '[redacted]' && n.length >= PREFIX).map(([n]) => n);
   const redact = ((text: string): string => {
     let s = String(text);
     for (const [n, r] of needles) if (s.includes(n)) s = s.split(n).join(r);
-    for (const n of opaque) {
-      const head = n.slice(0, PREFIX);
-      for (let i = s.indexOf(head); i >= 0; i = s.indexOf(head, i + 1)) {
-        let k = PREFIX;
-        while (k < n.length && s[i + k] === n[k]) k += 1;
-        s = `${s.slice(0, i)}[redacted]${s.slice(i + k)}`;
-      }
-    }
     return s;
   }) as Redactor;
   Object.defineProperty(redact, 'needles', { value: needles });
   return redact;
+}
+
+// ── the process's active redactor ─────────────────────────────────────────────────────────────────────────────────
+const active = globalThis as typeof globalThis & { __apRedactActive?: () => Redactor };
+/** The redactor this process installed (`activateRedaction` in a Worker, `redactScript` in a script); with none, the
+ *  identity. */
+export function activeRedactor(): Redactor {
+  return active.__apRedactActive?.() ?? IDENTITY;
+}
+const IDENTITY: Redactor = Object.assign((t: string) => String(t), { needles: [] as ReadonlyArray<readonly [string, string]> });
+/** A text cut to `n` characters AFTER it is redacted: matching is exact, so a site that truncates an upstream text
+ *  first could leave the head of a secret the boundary no longer recognises. */
+export function clip(text: string, n: number, r: Redactor = activeRedactor()): string {
+  return r(String(text)).slice(0, n);
 }
 
 /** A value as it may be printed: strings redacted, an Error by its redacted stack (or message), any other object
@@ -149,7 +169,7 @@ export function redactConsole(r: Redactor): void {
     const original = (console as unknown as Record<string, ConsoleMethod>)[m];
     if (typeof original !== 'function') continue;
     state.originals[m] = original;
-    (console as unknown as Record<string, ConsoleMethod>)[m] = (...args: unknown[]) => original.apply(console, args.map((a) => redactValue(a, state.current)));
+    (console as unknown as Record<string, ConsoleMethod>)[m] = (...args: unknown[]) => state.originals[m]!.apply(console, args.map((a) => redactValue(a, state.current)));
   }
 }
 
@@ -161,47 +181,93 @@ export function activateRedaction(env: unknown): Redactor {
   let r = key ? cache.get(key) : undefined;
   if (!r) { r = redactorFor(key as Record<string, unknown> | null); if (key) cache.set(key, r); }
   redactConsole(r);
+  const installed = r;
+  active.__apRedactActive = () => installed;
   return r;
 }
 
-/** Bodies that are read and redacted whole. Script and style assets are not (a configured secret is not in a bundle,
- *  and scanning one on every request costs CPU); an event stream is redacted event by event instead. */
-const TEXTUAL = /^(text\/(plain|html|xml|markdown|csv)|application\/((.*\+)?json|(.*\+)?xml|x-ndjson)|application\/problem)/i;
-
-/** A response as it may leave: every header value and every textual body redacted; an event stream redacted event by
- *  event. A binary body is passed through (a configured secret is not in an image). */
+/**
+ * A response as it may leave: status text and every header value redacted, a header whose NAME carries a secret
+ * dropped, and the body — whatever its type — passed through a byte-level redactor as it streams (a secret is matched
+ * by its exact UTF-8 bytes, so text, JSON, an event stream and an octet stream are treated alike, and nothing is
+ * buffered beyond a possible partial match). A failure reading the upstream body surfaces as a redacted error.
+ */
 export async function redactResponse(res: Response, r: Redactor): Promise<Response> {
   if (res.status === 101 || (res as Response & { webSocket?: unknown }).webSocket) return res;
+  if (!r.needles.length) return res;
+  const lowered = r.needles.map(([n]) => n.toLowerCase());
   const headers = new Headers();
-  let headersChanged = false;
-  res.headers.forEach((v, k) => { const red = r(v); if (red !== v) headersChanged = true; headers.append(k, red); });
-  const type = res.headers.get('content-type') ?? '';
-  if (!res.body) return headersChanged ? new Response(null, { status: res.status, statusText: res.statusText, headers }) : res;
-  if (/^text\/event-stream/i.test(type)) {
-    headers.delete('content-length');
-    return new Response(res.body.pipeThrough(eventStreamRedactor(r)), { status: res.status, statusText: res.statusText, headers });
-  }
-  if (type && !TEXTUAL.test(type)) return headersChanged ? new Response(res.body, { status: res.status, statusText: res.statusText, headers }) : res;
-  const text = await res.text();
-  const red = r(text);
-  if (red !== text) headers.delete('content-length');
-  return new Response(red, { status: res.status, statusText: res.statusText, headers });
+  let changed = false;
+  res.headers.forEach((v, k) => {
+    const name = k.toLowerCase();
+    if (lowered.some((n) => name.includes(n))) { changed = true; return; }
+    const red = r(v);
+    if (red !== v) changed = true;
+    headers.append(k, red);
+  });
+  const statusText = r(res.statusText);
+  if (statusText !== res.statusText) changed = true;
+  if (!res.body) return changed ? new Response(null, { status: res.status, statusText, headers }) : res;
+  headers.delete('content-length');
+  return new Response(redactStream(res.body, r), { status: res.status, statusText, headers });
 }
 
-function eventStreamRedactor(r: Redactor): TransformStream<Uint8Array, Uint8Array> {
-  const dec = new TextDecoder();
+/** A byte stream with every needle replaced, as it flows. */
+export function redactStream(src: ReadableStream<Uint8Array>, r: Redactor): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
-  let buf = '';
-  return new TransformStream({
-    transform(chunk, ctl) {
-      buf += dec.decode(chunk, { stream: true });
-      const cut = Math.max(buf.lastIndexOf('\n\n'), buf.lastIndexOf('\r\n\r\n'));
-      if (cut < 0) return;
-      const end = buf.startsWith('\r\n\r\n', cut) ? cut + 4 : cut + 2;
-      ctl.enqueue(enc.encode(r(buf.slice(0, end))));
-      buf = buf.slice(end);
+  const needles = r.needles.map(([n, rep]) => [enc.encode(n), enc.encode(rep)] as const);
+  const first = new Set(needles.map(([n]) => n[0]));
+  const reader = src.getReader();
+  let carry: Uint8Array = new Uint8Array(0);
+  const matches = (d: Uint8Array, at: number, n: Uint8Array, len: number): boolean => { for (let j = 0; j < len; j += 1) if (d[at + j] !== n[j]) return false; return true; };
+  const concat = (parts: Uint8Array[]): Uint8Array => {
+    const out = new Uint8Array(parts.reduce((t, p) => t + p.length, 0));
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  };
+  /** Replace every complete needle; stop at a tail that may still become one (unless the stream has ended). */
+  const scan = (d: Uint8Array, final: boolean): { out: Uint8Array; rest: Uint8Array } => {
+    const parts: Uint8Array[] = [];
+    let start = 0;
+    let i = 0;
+    outer: while (i < d.length) {
+      if (!first.has(d[i]!)) { i += 1; continue; }
+      for (const [n, rep] of needles) {
+        if (n[0] !== d[i]) continue;
+        const avail = d.length - i;
+        if (avail >= n.length) {
+          if (matches(d, i, n, n.length)) { parts.push(d.subarray(start, i), rep); i += n.length; start = i; continue outer; }
+        } else if (!final && matches(d, i, n, avail)) {
+          parts.push(d.subarray(start, i));
+          return { out: concat(parts), rest: d.slice(i) };
+        }
+      }
+      i += 1;
+    }
+    parts.push(d.subarray(start));
+    return { out: concat(parts), rest: new Uint8Array(0) };
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(ctl) {
+      for (;;) {
+        let next: ReadableStreamReadResult<Uint8Array>;
+        try { next = await reader.read(); } catch (e) { ctl.error(redactError(e, r)); return; }
+        if (next.done) {
+          const { out } = scan(carry, true);
+          carry = new Uint8Array(0);
+          if (out.length) ctl.enqueue(out);
+          ctl.close();
+          return;
+        }
+        const v: unknown = next.value;
+        const chunk = typeof v === 'string' ? enc.encode(v) : (v as Uint8Array);
+        const { out, rest } = scan(carry.length ? concat([carry, chunk]) : chunk, false);
+        carry = rest;
+        if (out.length) { ctl.enqueue(out); return; }
+      }
     },
-    flush(ctl) { buf += dec.decode(); if (buf) ctl.enqueue(enc.encode(r(buf))); },
+    cancel(reason) { return reader.cancel(reason); },
   });
 }
 
@@ -256,17 +322,38 @@ interface ScriptProcess {
   exitCode?: number | string;
 }
 
-const extraConfig: Array<Readonly<Record<string, unknown>>> = [];
+const extraConfig: Array<readonly [string, unknown]> = [];
 /** More of this script's configuration, read from somewhere other than its environment (an operator env file, a key
- *  file): its secrets are redacted from everything the script prints from now on. */
-export function addRedactionConfig(config: Readonly<Record<string, unknown>>): void { extraConfig.push({ ...config }); }
+ *  file), as a record or as name/value pairs (a name may repeat — every value of it is registered): its secrets are
+ *  redacted from everything the script prints from now on. */
+export function addRedactionConfig(config: Config): void {
+  extraConfig.push(...(Array.isArray(config) ? (config as ReadonlyArray<readonly [string, unknown]>) : Object.entries(config)));
+}
 
-/** `KEY=value` lines of an env file as a record (quotes stripped), for `addRedactionConfig`. */
+/** `KEY=value` lines of an env file as a record (quotes stripped; a repeated name keeps its LAST value). For reading
+ *  configuration; to register an env file's secrets use `envFilePairs`, which keeps every occurrence. */
 export function envFileEntries(text: string): Record<string, string> {
   const out: Record<string, string> = {};
+  for (const [k, v] of envFileLines(text)) out[k] = v.trim().replace(/^'(.*)'$/, '$1').replace(/^"(.*)"$/, '$1');
+  return out;
+}
+
+/** Every `KEY=value` line of an env file as name/value pairs, for `addRedactionConfig`: EVERY occurrence of a repeated
+ *  name, each both as written and with its quotes stripped — whichever of them a script reads, it is registered. */
+export function envFilePairs(text: string): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const [k, raw] of envFileLines(text)) {
+    out.push([k, raw]);
+    const v = raw.trim();
+    for (const u of [v.replace(/^'(.*)'$/, '$1'), v.replace(/^"(.*)"$/, '$1'), v.replace(/^'|'$/g, ''), v.replace(/^"|"$/g, '')]) if (u !== raw) out.push([k, u]);
+  }
+  return out;
+}
+function envFileLines(text: string): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
   for (const line of text.split(/\r?\n/)) {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
-    if (m) out[m[1]!] = m[2]!.trim().replace(/^'(.*)'$/, '$1').replace(/^"(.*)"$/, '$1');
+    if (m) out.push([m[1]!, m[2]!]);
   }
   return out;
 }
@@ -283,12 +370,12 @@ export function redactScript(proc: ScriptProcess = (globalThis as unknown as { p
   let seen = '';
   let current: Redactor = redactorFor({});
   const now = (): Redactor => {
-    const merged: Record<string, unknown> = { ...proc.env };
-    extraConfig.forEach((c, i) => { for (const [k, v] of Object.entries(c)) merged[k in merged ? `${k}__${i}` : k] = v; });
-    const sig = Object.entries(merged).map(([k, v]) => `${k}=${typeof v === 'string' ? v : ''}`).join('\u0000');
+    const merged: Array<readonly [string, unknown]> = [...Object.entries(proc.env), ...extraConfig];
+    const sig = merged.map(([k, v]) => `${k}=${typeof v === 'string' ? v : ''}`).join('\u0000');
     if (sig !== seen) { seen = sig; current = redactorFor(merged); }
     return current;
   };
+  active.__apRedactActive = now;
   for (const stream of [proc.stdout, proc.stderr]) {
     const write = stream.write.bind(stream);
     stream.write = ((chunk: unknown, ...rest: unknown[]) => {

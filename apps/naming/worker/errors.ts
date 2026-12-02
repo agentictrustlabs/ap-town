@@ -1,9 +1,11 @@
+import { activeRedactor } from '@ap-town/redact';
 // What a caller may be told about a failed chain read (audit P8-5). The client library's message carries the full
 // request URL, and this Worker's RPC URL carries its gateway token (`?k=`), so an upstream failure used to hand an
 // anonymous caller the token. At the boundary: the configured URL and the token itself are removed wherever they
 // appear, then every remaining URL is replaced, markup is dropped, and the sentence is bounded.
 export function publicError(e: unknown, secrets: { RPC_URL?: string } = {}): string {
-  let s = e instanceof Error ? e.message : String(e);
+  // The process's own redaction rule first, on the WHOLE text: matching is exact, so it must run before the cut below.
+  let s = activeRedactor()(e instanceof Error ? e.message : String(e));
   const rpc = secrets.RPC_URL?.trim();
   if (rpc) {
     const needles = new Set<string>([rpc]);

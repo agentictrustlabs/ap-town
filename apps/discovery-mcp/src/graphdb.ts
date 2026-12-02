@@ -4,6 +4,7 @@
 import type { RetrieveEnv } from './retrieve.js';
 import { decodeDistribution, type AgentDistributionV1 } from './distribution.js';
 import { decideKbQuery } from './sparql-guard.js';
+import { clip } from '@ap-town/redact';
 export interface Env extends RetrieveEnv {
   GRAPHDB_QUERY_URL: string;
   GRAPHDB_USER?: string;
@@ -87,7 +88,7 @@ export async function sparqlSelect(env: Env, query: string, opts: { dataset?: re
     body: PREFIXES + query,
     signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`GraphDB ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`GraphDB ${res.status}: ${clip(await res.text().catch(() => ''), 200)}`);
   const json = (await res.json()) as { results?: { bindings?: Binding[] } };
   return json.results?.bindings ?? [];
 }
@@ -111,7 +112,7 @@ async function askGraphDb(env: Env, query: string, accept: string): Promise<Resp
     body: PREFIXES + query,
     signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`GraphDB ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`GraphDB ${res.status}: ${clip(await res.text().catch(() => ''), 200)}`);
   return res;
 }
 

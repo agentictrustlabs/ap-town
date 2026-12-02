@@ -28,7 +28,7 @@ import {
   type SmartAgentCardBindingV1,
 } from '@agenticprimitives/agent-profile/a2a';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
-import { redactScript, addRedactionConfig } from '@ap-town/redact';
+import { redactScript, addRedactionConfig, clip } from '@ap-town/redact';
 // Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
 redactScript();
 import { cardFor, townOf } from '../worker/index.js';
@@ -48,7 +48,7 @@ if (!RPC) { console.error('RPC_URL is required — the binding is verified on ch
 
 const KEY_FILE = `${process.env.AP_TOWN_SECRETS ?? '../../.secrets'}/town-card-signing-key.local.json`;
 const OUT = `released/${townId}-card.json`;
-const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: t.slice(0, 200) }; } };
+const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t) as Record<string, unknown>; } catch { return { _raw: clip(t, 200) }; } };
 
 // ── 1. the card, exactly as the Worker builds it ──────────────────────────────────────────────────────
 const town = townOf({ TOWN: townId } as never);
@@ -104,7 +104,7 @@ const token = String(si.homeSession ?? '');
 if (!token) { console.error(`  no session for ${by} at ${home}`); process.exit(1); }
 const sg = await j(await fetch(`${home}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ digest }) }));
 const signature = sg.signature as Hex | undefined;
-if (!signature) { console.error(`  persona-sign refused: ${JSON.stringify(sg).slice(0, 200)}`); process.exit(1); }
+if (!signature) { console.error(`  persona-sign refused: ${clip(JSON.stringify(sg), 200)}`); process.exit(1); }
 
 // ── 5. the agent's own account is the oracle: if it does not accept the signature, nothing is written ──
 const pub = createPublicClient({ transport: http(RPC) });

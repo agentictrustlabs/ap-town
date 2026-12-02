@@ -21,7 +21,7 @@ import { PENDING_KEY, SESSION_KEY, SIGNED_OUT_KEY } from '../app/session-keys';
 import { cardContentDigest } from '@agenticprimitives/agent-profile/a2a';
 import faithchainRelease from '../released/faithchain-card.json';
 import { resolveAgentCard, createStandardA2aClient } from '@agenticprimitives/a2a/standard';
-import { withRedaction } from '@ap-town/redact';
+import { withRedaction, clip } from '@ap-town/redact';
 export { HeartbeatDO } from './pulse';
 
 interface Env {
@@ -406,7 +406,7 @@ async function publicRecordOf(a2aEndpoint: string): Promise<Record<string, unkno
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     if (/admits only an authenticated principal/i.test(why)) return { unavailable: 'this agent’s door does not take a stranger’s question for its record yet' };
-    return { unavailable: `the agent’s door could not be asked: ${why.slice(0, 160)}` };
+    return { unavailable: `the agent’s door could not be asked: ${clip(why, 160)}` };
   }
 }
 

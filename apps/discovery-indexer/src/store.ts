@@ -9,6 +9,7 @@ import { CLASS, NS, PREDICATE, agentIri } from './ontology.js';
 import { iri, lit, num, bool, term, isIriRef } from './sparql-terms.js';
 import { CUSTODY_GRAPH, CUSTODY_MEMBER_CLASS, custodyMemberIri } from './custody.js';
 import { redactUrl } from './errors.js';
+import { clip } from '@ap-town/redact';
 
 /** A first-class CHILD node a facet projects alongside the agent (spec 286 Offerings). It is its OWN
  *  subject (deterministic IRI), `rdf:type`d, linked from the agent via `linkPredicate`, and carries its own
@@ -310,14 +311,14 @@ export class SparqlGraphStore implements AboxStore {
           stmts.push(`INSERT {\n${built.triples.join('\n')}${graphPart}\n} WHERE { ${fresh} }`);
           for (const c of built.childNodes) stmts.push(`INSERT {\n${c.triples.join('\n')}\n} WHERE { ${fresh} ${childFresh(c.node)} }`);
         } catch (e) {
-          const error = String((e as Error)?.message ?? e).slice(0, 200);
+          const error = clip(String((e as Error)?.message ?? e), 200);
           this.rejected.push({ smartAgent: sa, error });
           console.log('[store] rejected one agent, batch continues:', sa.slice(0, 64), error);
           continue;
         }
         let res: Response;
         try { res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: stmts.join(';\n') }); }
-        catch (e) { this.unwritten.push({ smartAgent: sa, error: String((e as Error)?.message ?? e).slice(0, 200) }); continue; }
+        catch (e) { this.unwritten.push({ smartAgent: sa, error: clip(String((e as Error)?.message ?? e), 200) }); continue; }
         if (res.ok) {
           // A guarded update that matched nothing answers 2xx like one that applied (audit P9-4, fix-up 3), so whether
           // THIS projection is what the graph holds is read back: the agent's stamp must be this projection's block.
@@ -328,11 +329,11 @@ export class SparqlGraphStore implements AboxStore {
           if (!this.queryEndpoint) continue;
           let current: boolean;
           try { current = await this.holdsBlock(n); }
-          catch (e) { this.unwritten.push({ smartAgent: sa, error: `write not confirmed: ${String((e as Error)?.message ?? e).slice(0, 160)}` }); continue; }
+          catch (e) { this.unwritten.push({ smartAgent: sa, error: `write not confirmed: ${clip(String((e as Error)?.message ?? e), 160)}` }); continue; }
           if (!current) this.superseded.push({ smartAgent: sa, error: `the graph holds this agent from a block after ${n.provenance.block}` });
           continue;
         }
-        const error = `SPARQL update failed: ${res.status} ${(await res.text().catch(() => '')).slice(0, 200)}`;
+        const error = `SPARQL update failed: ${res.status} ${clip(await res.text().catch(() => ''), 200)}`;
         (res.status === 400 ? this.rejected : this.unwritten).push({ smartAgent: sa, error });
         console.log('[store] one agent not written, batch continues:', sa.slice(0, 64), error);
       }
@@ -382,8 +383,8 @@ export class SparqlGraphStore implements AboxStore {
     ].join(';\n');
     let res: Response;
     try { res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body }); }
-    catch (e) { return `custody graph not replaced: the replacement request failed (${String((e as Error)?.message ?? e).slice(0, 160)})`; }
-    if (!res.ok) return `custody graph not replaced: the replacement request failed: ${res.status} ${(await res.text().catch(() => '')).slice(0, 160)}`;
+    catch (e) { return `custody graph not replaced: the replacement request failed (${clip(String((e as Error)?.message ?? e), 160)})`; }
+    if (!res.ok) return `custody graph not replaced: the replacement request failed: ${res.status} ${clip(await res.text().catch(() => ''), 160)}`;
     // A guarded update that matched nothing answers 2xx like one that applied: whether it applied is read back.
     if (!this.queryEndpoint) return null; // no read-back configured: the 2xx is the outcome
     let later: boolean;
@@ -393,7 +394,7 @@ export class SparqlGraphStore implements AboxStore {
       const v = ((await ask.json().catch(() => null)) as { boolean?: unknown } | null)?.boolean;
       if (typeof v !== 'boolean') throw new Error('SPARQL ASK answered no boolean');
       later = v;
-    } catch (e) { return `custody graph replacement not confirmed: ${String((e as Error)?.message ?? e).slice(0, 160)}`; }
+    } catch (e) { return `custody graph replacement not confirmed: ${clip(String((e as Error)?.message ?? e), 160)}`; }
     return later ? `custody graph not replaced: the graph holds state from a block after ${block}` : null;
   }
   /** Does the graph hold `n` stamped with the block of this projection (its own write, or an equal-block one)? */

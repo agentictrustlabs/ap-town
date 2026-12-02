@@ -1,10 +1,12 @@
+import { activeRedactor } from '@ap-town/redact';
 // What a caller (the `/watch`, `/project`, `/shelf` responses) or a log line may be told about a failure. viem's
 // request errors carry the full request URL, and this Worker's RPC URLs carry its chain-gateway token, so an
 // exhausted log scan used to put the token into the `/watch` response and the cron log. At the boundary the
 // configured URLs and their tokens are removed wherever they appear, then every remaining URL, credential parameter
 // and bearer is replaced, and the sentence is bounded. (Same rule as the naming Worker's `publicError`.)
 export function publicError(e: unknown, secretUrls: ReadonlyArray<string | undefined> = []): string {
-  let s = e instanceof Error ? e.message : String(e);
+  // The process's own redaction rule first, on the WHOLE text: matching is exact, so it must run before the cut below.
+  let s = activeRedactor()(e instanceof Error ? e.message : String(e));
   const needles = new Set<string>();
   for (const raw of secretUrls) {
     const u = raw?.trim();

@@ -15,7 +15,7 @@ import { cors } from 'hono/cors';
 import { createStandardA2aServer, type AgentCardV1, type MessageV1, type PartV1 } from '@agenticprimitives/a2a/standard';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { withRedaction } from '@ap-town/redact';
+import { withRedaction, clip } from '@ap-town/redact';
 
 // ── The claimed-capability tier (capability-architecture.md §2 `aps:claimsCapability`) ──────────────────
 // An endorsement rides the ATTESTATION rail (relayable, issuer signs only) with:
@@ -294,7 +294,7 @@ app.post('/a2a', async (c) => {
         if (!need) { await ctx.reply([{ text: 'Say what you need — a topic, a capability, or both. A listing is a fact, not a permission.' }]); return; }
         const res = await app.request('/search', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: { text: need } }) }, c.env);
         const body = (await res.json()) as { results?: Array<Record<string, unknown>>; error?: unknown };
-        if (!res.ok) { await ctx.reply([{ text: `The search could not run: ${JSON.stringify(body.error ?? body).slice(0, 200)}` }]); return; }
+        if (!res.ok) { await ctx.reply([{ text: `The search could not run: ${clip(JSON.stringify(body.error ?? body), 200)}` }]); return; }
         const results = body.results ?? [];
         const label = (r: Record<string, unknown>) => String(r.name ?? r.displayName ?? r.identifier ?? r.id ?? 'an agent');
         const parts: PartV1[] = [
