@@ -127,15 +127,30 @@ describe('the watcher state survives upgrades and a failing backlog (audit P9-4,
     expect(world.projected).toContain(sa(8));
   });
 
-  it('the retry list is bounded and says what it dropped', async () => {
+  it('a full retry list drops no address: the cursor waits until it drains, then the new event is projected (fix-up 3)', async () => {
     const bad = Array.from({ length: 5003 }, (_, i) => sa(20000 + i));
     world.failing = () => true;
-    world.heads = [100n];
-    const env = envWith(kv({ 'watch:lastBlock': JSON.stringify({ cursor: '100', pending: [], retry: bad }) }));
-    const r = (await watchTick(env)) as { ok: boolean; retry: number; dropped?: number };
+    world.heads = [200n];
+    world.events = [{ block: 150n, sa: sa(9) }];
+    const store = kv({ 'watch:lastBlock': JSON.stringify({ cursor: '100', pending: [], retry: bad }) });
+    const r = (await watchTick(envWith(store))) as { ok: boolean; to: string; retry: number; dropped?: number };
     expect(r.ok).toBe(true);
-    expect(r.retry).toBe(5000);
-    expect(r.dropped).toBe(3);
+    expect(r.dropped).toBeUndefined();
+    expect(r.to).toBe('100'); // not past block 150 while the list it would have to grow is full
+    const kept = JSON.parse(store.map.get('watch:lastBlock')!) as { cursor: string; retry: string[] };
+    expect(new Set(kept.retry)).toEqual(new Set(bad)); // every address still owed
+    // The failures clear: the list drains, scanning resumes, the event is projected.
+    world.failing = () => false;
+    for (let i = 0; i < 400 && new Set(world.projected).size < bad.length + 1; i++) { world.instances = 0; await watchTick(envWith(store)); }
+    expect(new Set(world.projected)).toEqual(new Set([...bad, sa(9)])); // the event, and every address that was owed
+  });
+
+  it('an orphan first-pass retry key is carried even when no cursor was ever written (fix-up 3)', async () => {
+    const X = sa(0x78);
+    world.heads = [100n];
+    const env = envWith(kv({ 'watch:retry': JSON.stringify([X]) }));
+    await tick(env);
+    expect(world.projected).toContain(X);
   });
 });
 

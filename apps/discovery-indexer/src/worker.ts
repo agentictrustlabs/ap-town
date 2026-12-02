@@ -90,22 +90,25 @@ const LEGACY_RETRY_KEY = 'watch:retry';
 const PENDING_SCAN_PAUSE = 400;
 /** Of each tick's AGENTS_MAX, at most this many go to agents that already failed while new work is waiting. */
 const RETRY_SLOTS = 5;
-/** Most failed agents carried. Past it the OLDEST are dropped and the tick says how many (`dropped`, and a log line):
- *  a list that grew without bound would one day fail the state write and stop the watcher for everyone. */
+/** With this many failed agents carried, a tick scans no new blocks (the cursor waits) until the list drains below it
+ *  (fix-up 3). No address is ever dropped: a dropped agent was unrecoverable short of a full run. The list can pass
+ *  this number only by the failures of work already owed (`pending`), which no longer grows while scanning waits —
+ *  so the state stays bounded, and a backlog that keeps failing stops the watcher visibly (`paused`), never silently. */
 const RETRY_MAX = 5000;
 
-interface WatchState { cursor: bigint; pending: string[]; retry: string[] }
+interface WatchState { cursor: bigint | null; pending: string[]; retry: string[] }
 function addressList(v: unknown, what: string): string[] {
   if (!Array.isArray(v)) throw new Error(`${what} is not a list`);
   return v.filter((x): x is string => typeof x === 'string').map((x) => x.toLowerCase());
 }
 /** Reads every format the watcher has written (audit P9-4, fix-up 2):
- *  - a bare integer (the deployed format) — the cursor; failed agents of the first-pass branch format, if any, are
- *    under `watch:retry` and are carried into `retry` here, not forgotten;
+ *  - a bare integer (the deployed format), or no cursor at all — failed agents of the first-pass branch format, if any,
+ *    are under `watch:retry` and are carried into `retry` here, not forgotten;
  *  - `{cursor, pending}` (fix-up 1) and `{cursor, pending, retry}` (now). An unreadable state throws: the tick fails
  *    visibly rather than restarting from the head and skipping what it owed (ADR-0013). */
 function readWatchState(raw: string | null | undefined, legacyRetry: string | null | undefined): WatchState | null {
-  if (raw == null) return null;
+  // No cursor yet, but agents the first-pass format owed (fix-up 3): carried, and the cursor starts at the head.
+  if (raw == null) return legacyRetry == null ? null : { cursor: null, pending: [], retry: addressList(JSON.parse(legacyRetry), LEGACY_RETRY_KEY) };
   if (/^\d+$/.test(raw.trim())) {
     return { cursor: BigInt(raw.trim()), pending: [], retry: legacyRetry == null ? [] : addressList(JSON.parse(legacyRetry), LEGACY_RETRY_KEY) };
   }
@@ -118,7 +121,7 @@ const uniq = (xs: string[]): string[] => [...new Set(xs)];
 const store = (env: Env) => new SparqlGraphStore(env.GRAPHDB_URL, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD });
 
 type TickResult =
-  | { ok: true; from: string; to: string; affected: number; projected: string[]; pending: number; retry: number; dropped?: number }
+  | { ok: true; from: string; to: string; affected: number; projected: string[]; pending: number; retry: number; paused?: 'retry-full' }
   | { ok: false; error: string };
 
 /** One watcher tick: scan [cursor+1, …] for naming/registry/custody events → project the affected agents.
@@ -131,13 +134,15 @@ export async function watchTick(env: Env): Promise<TickResult> {
   try {
     const idx = new DiscoveryIndexer(cfg(env), store(env));
     const raw = await env.INDEXER_STATE?.get(STATE_KEY);
-    const legacy = raw != null && /^\d+$/.test(raw.trim()) ? await env.INDEXER_STATE?.get(LEGACY_RETRY_KEY) : null;
+    const legacy = raw == null || /^\d+$/.test(raw.trim()) ? await env.INDEXER_STATE?.get(LEGACY_RETRY_KEY) : null;
     const state = readWatchState(raw, legacy);
     const latest = await idx.head();
-    const from = state ? state.cursor + 1n : latest; // first run: watch forward only
+    const from = state?.cursor != null ? state.cursor + 1n : latest; // first run: watch forward only
     let cursor = state?.cursor ?? latest - 1n;
     let scanned: Address[] = [];
-    if (from <= latest && (state?.pending.length ?? 0) < PENDING_SCAN_PAUSE) {
+    const retryFull = (state?.retry.length ?? 0) >= RETRY_MAX;
+    if (retryFull) console.log(`[watch] ${state!.retry.length} failed agents carried (limit ${RETRY_MAX}): no new blocks are scanned until they drain`);
+    if (from <= latest && (state?.pending.length ?? 0) < PENDING_SCAN_PAUSE && !retryFull) {
       const max = BigInt(env.WATCH_MAX_BLOCKS ?? '20000');
       const to = from + max > latest ? latest : from + max;
       scanned = await idx.scanEvents(from, to);
@@ -154,15 +159,9 @@ export async function watchTick(env: Env): Promise<TickResult> {
     if (r?.nodes.length) await agentPassages(env, r.nodes);
     const pending = queue.slice(freshTake.length);
     const owedNow = new Set(pending);
-    let retryNext = uniq([...retry.slice(retryTake.length), ...(r?.failed ?? []).map((a) => a.toLowerCase())]).filter((a) => !owedNow.has(a));
-    let dropped = 0;
-    if (retryNext.length > RETRY_MAX) {
-      dropped = retryNext.length - RETRY_MAX;
-      retryNext = retryNext.slice(dropped);
-      console.log(`[watch] retry list over ${RETRY_MAX}: dropped the ${dropped} oldest failed agent(s) — they are re-projected only by a new event or a full run`);
-    }
+    const retryNext = uniq([...retry.slice(retryTake.length), ...(r?.failed ?? []).map((a) => a.toLowerCase())]).filter((a) => !owedNow.has(a));
     await env.INDEXER_STATE?.put(STATE_KEY, JSON.stringify({ cursor: cursor.toString(), pending, retry: retryNext }));
-    return { ok: true, from: from.toString(), to: cursor.toString(), affected: batch.length, projected: r?.projected ?? [], pending: pending.length, retry: retryNext.length, ...(dropped ? { dropped } : {}) };
+    return { ok: true, from: from.toString(), to: cursor.toString(), affected: batch.length, projected: r?.projected ?? [], pending: pending.length, retry: retryNext.length, ...(retryFull ? { paused: 'retry-full' as const } : {}) };
   } catch (e) {
     return { ok: false, error: publicError(e, [env.RPC_URL, env.LOGS_RPC_URL, env.GRAPHDB_URL]) };
   }
