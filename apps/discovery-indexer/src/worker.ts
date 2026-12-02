@@ -15,6 +15,7 @@ import type { Address } from 'viem';
 import { DiscoveryIndexer, type IndexerConfig } from './indexer.js';
 import { SparqlGraphStore, type AgentNode } from './store.js';
 import { writeAgentPassages, type VectorWriter, type WorkersAi } from './vectors.js';
+import { publicError } from './errors.js';
 import { isShelfHint, projectShelfEntry, type ShelfDeps, type ShelfHint, type ShelfOutcome } from './shelf.js';
 
 interface Fetcher { fetch(input: Request | string, init?: RequestInit): Promise<Response> }
@@ -74,56 +75,96 @@ function registryFromEnv(v: string | undefined, fallback: string): Address | nul
 }
 
 const AGENTS_MAX = 20;
-/** The watcher's whole state is ONE value — `{"cursor":"<block>","pending":[sa,…]}` — written in ONE put, so two
- *  overlapping ticks (the cron and a manual /watch) can only replace each other's state whole, never mix one tick's
- *  cursor with another's pending list. Every state written is derived from the state its tick read, so the
- *  invariant "every agent touched by an event at or before `cursor` was projected after it, or is in `pending`"
- *  survives whichever write lands last (projection is idempotent; the loser's work is at worst redone).
- *  A bare integer (the format before `pending` existed) reads as that cursor with nothing pending. */
+/** The watcher's whole state is ONE value — `{"cursor":"<block>","pending":[sa,…],"retry":[sa,…]}` — written in ONE
+ *  put, so two overlapping ticks (the cron and a manual /watch) can only replace each other's state whole, never mix
+ *  one tick's cursor with another's lists. Every state written is derived from the state its tick read, so the
+ *  invariant "every agent touched by an event at or before `cursor` was projected after it, or is in `pending` or
+ *  `retry`" survives whichever write lands last (projection is idempotent; the loser's work is at worst redone).
+ *  `pending` = owed and not yet tried; `retry` = tried and failed. Older formats are migrated on read. */
 const STATE_KEY = 'watch:lastBlock';
-/** With this many agents already owed, a tick drains them instead of scanning new blocks (the cursor waits). */
+/** The first-pass format kept failed agents under a second key beside a bare-integer cursor. */
+const LEGACY_RETRY_KEY = 'watch:retry';
+/** With this many never-tried agents owed, a tick drains them instead of scanning new blocks (the cursor waits).
+ *  Only `pending` counts: it drains at least AGENTS_MAX − RETRY_SLOTS per tick whatever those agents do (one that
+ *  fails moves to `retry`), so scanning always resumes — agents that keep failing can never suspend it. */
 const PENDING_SCAN_PAUSE = 400;
+/** Of each tick's AGENTS_MAX, at most this many go to agents that already failed while new work is waiting. */
+const RETRY_SLOTS = 5;
+/** Most failed agents carried. Past it the OLDEST are dropped and the tick says how many (`dropped`, and a log line):
+ *  a list that grew without bound would one day fail the state write and stop the watcher for everyone. */
+const RETRY_MAX = 5000;
 
-interface WatchState { cursor: bigint; pending: string[] }
-function readWatchState(raw: string | null | undefined): WatchState | null {
-  if (raw == null) return null;
-  if (/^\d+$/.test(raw.trim())) return { cursor: BigInt(raw.trim()), pending: [] };
-  const v = JSON.parse(raw) as { cursor?: unknown; pending?: unknown };
-  if (typeof v.cursor !== 'string' || !/^\d+$/.test(v.cursor) || !Array.isArray(v.pending)) throw new Error(`${STATE_KEY} holds an unreadable watcher state`);
-  return { cursor: BigInt(v.cursor), pending: v.pending.filter((x): x is string => typeof x === 'string') };
+interface WatchState { cursor: bigint; pending: string[]; retry: string[] }
+function addressList(v: unknown, what: string): string[] {
+  if (!Array.isArray(v)) throw new Error(`${what} is not a list`);
+  return v.filter((x): x is string => typeof x === 'string').map((x) => x.toLowerCase());
 }
+/** Reads every format the watcher has written (audit P9-4, fix-up 2):
+ *  - a bare integer (the deployed format) — the cursor; failed agents of the first-pass branch format, if any, are
+ *    under `watch:retry` and are carried into `retry` here, not forgotten;
+ *  - `{cursor, pending}` (fix-up 1) and `{cursor, pending, retry}` (now). An unreadable state throws: the tick fails
+ *    visibly rather than restarting from the head and skipping what it owed (ADR-0013). */
+function readWatchState(raw: string | null | undefined, legacyRetry: string | null | undefined): WatchState | null {
+  if (raw == null) return null;
+  if (/^\d+$/.test(raw.trim())) {
+    return { cursor: BigInt(raw.trim()), pending: [], retry: legacyRetry == null ? [] : addressList(JSON.parse(legacyRetry), LEGACY_RETRY_KEY) };
+  }
+  const v = JSON.parse(raw) as { cursor?: unknown; pending?: unknown; retry?: unknown };
+  if (typeof v.cursor !== 'string' || !/^\d+$/.test(v.cursor)) throw new Error(`${STATE_KEY} holds an unreadable watcher state`);
+  return { cursor: BigInt(v.cursor), pending: addressList(v.pending, `${STATE_KEY}.pending`), retry: v.retry === undefined ? [] : addressList(v.retry, `${STATE_KEY}.retry`) };
+}
+const uniq = (xs: string[]): string[] => [...new Set(xs)];
 
 const store = (env: Env) => new SparqlGraphStore(env.GRAPHDB_URL, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD });
+
+type TickResult =
+  | { ok: true; from: string; to: string; affected: number; projected: string[]; pending: number; retry: number; dropped?: number }
+  | { ok: false; error: string };
 
 /** One watcher tick: scan [cursor+1, …] for naming/registry/custody events → project the affected agents.
  *  Forward-only from the chain head on the very first run (the batch `pnpm index` does any backfill).
  *  The cursor advances past a block only once every agent its events touched is projected or recorded in
- *  `pending` (audit P9-4): a tick projects at most AGENTS_MAX agents, and the rest of the queue plus this tick's
- *  failures are carried forward — failures at the back, so a persistently failing agent cannot starve new work. */
-export async function watchTick(env: Env): Promise<{ ok: true; from: string; to: string; affected: number; projected: string[]; pending: number } | { ok: false; error: string }> {
+ *  `pending`/`retry` (audit P9-4): a tick projects at most AGENTS_MAX agents — new work first, with RETRY_SLOTS kept
+ *  for agents that failed before — and carries the rest forward. Errors leave through `publicError`: the RPC URLs
+ *  carry the gateway token. */
+export async function watchTick(env: Env): Promise<TickResult> {
   try {
     const idx = new DiscoveryIndexer(cfg(env), store(env));
-    const state = readWatchState(await env.INDEXER_STATE?.get(STATE_KEY));
+    const raw = await env.INDEXER_STATE?.get(STATE_KEY);
+    const legacy = raw != null && /^\d+$/.test(raw.trim()) ? await env.INDEXER_STATE?.get(LEGACY_RETRY_KEY) : null;
+    const state = readWatchState(raw, legacy);
     const latest = await idx.head();
     const from = state ? state.cursor + 1n : latest; // first run: watch forward only
-    const owed = state?.pending ?? [];
     let cursor = state?.cursor ?? latest - 1n;
     let scanned: Address[] = [];
-    if (from <= latest && owed.length < PENDING_SCAN_PAUSE) {
+    if (from <= latest && (state?.pending.length ?? 0) < PENDING_SCAN_PAUSE) {
       const max = BigInt(env.WATCH_MAX_BLOCKS ?? '20000');
       const to = from + max > latest ? latest : from + max;
       scanned = await idx.scanEvents(from, to);
       cursor = to;
     }
-    const queue = [...new Set([...owed, ...scanned.map((a) => a.toLowerCase())])];
-    const batch = queue.slice(0, AGENTS_MAX) as Address[]; // bound per-tick projection work
+    // An agent with a new event is new work again, whatever it did before.
+    const queue = uniq([...(state?.pending ?? []), ...scanned.map((a) => a.toLowerCase())]);
+    const queued = new Set(queue);
+    const retry = (state?.retry ?? []).filter((a) => !queued.has(a));
+    const freshTake = queue.slice(0, AGENTS_MAX - Math.min(retry.length, RETRY_SLOTS));
+    const retryTake = retry.slice(0, AGENTS_MAX - freshTake.length);
+    const batch = [...freshTake, ...retryTake] as Address[]; // bound per-tick projection work
     const r = batch.length ? await idx.projectAgents(batch) : null;
     if (r?.nodes.length) await agentPassages(env, r.nodes);
-    const pending = [...new Set([...queue.slice(AGENTS_MAX), ...(r?.failed ?? []).map((a) => a.toLowerCase())])];
-    await env.INDEXER_STATE?.put(STATE_KEY, JSON.stringify({ cursor: cursor.toString(), pending }));
-    return { ok: true, from: from.toString(), to: cursor.toString(), affected: batch.length, projected: r?.projected ?? [], pending: pending.length };
+    const pending = queue.slice(freshTake.length);
+    const owedNow = new Set(pending);
+    let retryNext = uniq([...retry.slice(retryTake.length), ...(r?.failed ?? []).map((a) => a.toLowerCase())]).filter((a) => !owedNow.has(a));
+    let dropped = 0;
+    if (retryNext.length > RETRY_MAX) {
+      dropped = retryNext.length - RETRY_MAX;
+      retryNext = retryNext.slice(dropped);
+      console.log(`[watch] retry list over ${RETRY_MAX}: dropped the ${dropped} oldest failed agent(s) — they are re-projected only by a new event or a full run`);
+    }
+    await env.INDEXER_STATE?.put(STATE_KEY, JSON.stringify({ cursor: cursor.toString(), pending, retry: retryNext }));
+    return { ok: true, from: from.toString(), to: cursor.toString(), affected: batch.length, projected: r?.projected ?? [], pending: pending.length, retry: retryNext.length, ...(dropped ? { dropped } : {}) };
   } catch (e) {
-    return { ok: false, error: String((e as Error).message) };
+    return { ok: false, error: publicError(e, [env.RPC_URL, env.LOGS_RPC_URL, env.GRAPHDB_URL]) };
   }
 }
 
@@ -168,7 +209,7 @@ function cfg(env: Env): IndexerConfig {
 async function agentPassages(env: Env, nodes: AgentNode[]): Promise<number | 'unbound' | { error: string }> {
   if (!env.AI || !env.KB_VECTORS) return 'unbound';
   try { return await writeAgentPassages(env.AI, env.KB_VECTORS, nodes); }
-  catch (e) { console.log('[passages]', String((e as Error).message)); return { error: String((e as Error).message) }; }
+  catch (e) { const error = publicError(e); console.log('[passages]', error); return { error }; }
 }
 
 /** The service binding that serves `host` per `LANE_ROUTES` (exact host or `*.suffix`), or null for an external host. */
@@ -240,7 +281,7 @@ app.post('/project', async (c) => {
     const { nodes, ...r } = await new DiscoveryIndexer(cfg(c.env), store(c.env)).projectAgents(agents as Address[]);
     return c.json({ ok: true, ...r, passages: await agentPassages(c.env, nodes) });
   } catch (e) {
-    return c.json({ ok: false, error: String((e as Error).message) }, 502);
+    return c.json({ ok: false, error: publicError(e, [c.env.RPC_URL, c.env.LOGS_RPC_URL, c.env.GRAPHDB_URL]) }, 502);
   }
 });
 
@@ -249,7 +290,7 @@ app.post('/shelf', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as unknown;
   if (!isShelfHint(body)) return c.json({ ok: false, error: '{owner: 0x…, entryId} required' }, 400);
   try { return c.json({ ok: true, ...(await shelf(c.env, body)) }); }
-  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
+  catch (e) { return c.json({ ok: false, error: publicError(e, [c.env.RPC_URL, c.env.LOGS_RPC_URL, c.env.GRAPHDB_URL]) }, 502); }
 });
 
 // Manual watcher trigger (same logic the cron runs) — for testing / forcing a catch-up tick.
@@ -271,7 +312,7 @@ export default {
         console.log('[shelf]', JSON.stringify(r));
         if (r.status === 'skipped' && /could not be reached/.test(r.reason)) m.retry(); else m.ack();
       } catch (e) {
-        console.log('[shelf] failed', String((e as Error).message));
+        console.log('[shelf] failed', publicError(e, [env.RPC_URL, env.LOGS_RPC_URL, env.GRAPHDB_URL]));
         m.retry();
       }
     }

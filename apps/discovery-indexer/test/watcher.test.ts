@@ -12,13 +12,14 @@ const world = {
   projected: [] as string[],
   projectDelay: [] as number[],
   instances: 0,
+  scanError: null as unknown,
 };
 
 vi.mock('../src/indexer.js', () => ({
   DiscoveryIndexer: class {
     private n = world.instances++;
     async head() { return world.heads[Math.min(this.n, world.heads.length - 1)]!; }
-    async scanEvents(from: bigint, to: bigint) { return world.events.filter((e) => e.block >= from && e.block <= to).map((e) => e.sa); }
+    async scanEvents(from: bigint, to: bigint) { if (world.scanError) throw world.scanError; return world.events.filter((e) => e.block >= from && e.block <= to).map((e) => e.sa); }
     async projectAgents(sas: string[]) {
       const d = world.projectDelay[this.n] ?? 0;
       if (d) await new Promise((r) => setTimeout(r, d));
@@ -31,7 +32,7 @@ vi.mock('../src/indexer.js', () => ({
   },
 }));
 
-const { default: worker } = await import('../src/worker.js');
+const { default: worker, watchTick } = await import('../src/worker.js');
 
 function kv(initial: Record<string, string>, putDelay: (key: string, value: string) => number = () => 0) {
   const m = new Map(Object.entries(initial));
@@ -51,7 +52,7 @@ async function tick(env: unknown): Promise<unknown> {
 const sa = (i: number) => '0x' + i.toString(16).padStart(40, '0');
 
 beforeEach(() => {
-  Object.assign(world, { heads: [], events: [], failing: () => false, projected: [], projectDelay: [], instances: 0 });
+  Object.assign(world, { heads: [], events: [], failing: () => false, projected: [], projectDelay: [], instances: 0, scanError: null });
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
 afterEach(() => vi.restoreAllMocks());
@@ -100,5 +101,62 @@ describe('the watcher keeps every agent it owes (audit P9-4, fix-up)', () => {
     world.projectDelay = [];
     for (let i = 0; i < 3; i++) await tick(env);
     expect(world.projected).toContain(X);
+  });
+});
+
+describe('the watcher state survives upgrades and a failing backlog (audit P9-4, fix-up 2)', () => {
+  it('an upgrade from the first-pass format keeps the agents it listed under watch:retry', async () => {
+    // 04cc6e6 wrote a bare-integer cursor and its failed agents under a second key.
+    const X = sa(0x77);
+    world.heads = [100n];
+    const env = envWith(kv({ 'watch:lastBlock': '100', 'watch:retry': JSON.stringify([X]) }));
+    await tick(env);
+    expect(world.projected).toContain(X);
+  });
+
+  it('400+ agents that keep failing never suspend scanning: a new event is still projected', async () => {
+    const bad = Array.from({ length: 450 }, (_, i) => sa(5000 + i));
+    world.failing = (s) => bad.includes(s);
+    world.heads = [110n];
+    world.events = bad.map((s) => ({ block: 101n, sa: s }));
+    const env = envWith(kv({ 'watch:lastBlock': '100' }));
+    await tick(env);
+    world.heads = [120n];
+    world.events.push({ block: 115n, sa: sa(8) });
+    for (let i = 0; i < 60 && !world.projected.includes(sa(8)); i++) { world.instances = 0; await tick(env); }
+    expect(world.projected).toContain(sa(8));
+  });
+
+  it('the retry list is bounded and says what it dropped', async () => {
+    const bad = Array.from({ length: 5003 }, (_, i) => sa(20000 + i));
+    world.failing = () => true;
+    world.heads = [100n];
+    const env = envWith(kv({ 'watch:lastBlock': JSON.stringify({ cursor: '100', pending: [], retry: bad }) }));
+    const r = (await watchTick(env)) as { ok: boolean; retry: number; dropped?: number };
+    expect(r.ok).toBe(true);
+    expect(r.retry).toBe(5000);
+    expect(r.dropped).toBe(3);
+  });
+});
+
+describe('a failed tick never reveals the RPC token (fix-up 2)', () => {
+  it('an exhausted log scan with a token-bearing URL is redacted in the /watch answer and the cron log', async () => {
+    const { HttpRequestError } = await import('viem');
+    const TOKEN = 'gw-secret-token-123456';
+    const logsUrl = `https://rpc.example.test/logs?k=${TOKEN}`;
+    world.heads = [120n];
+    world.scanError = new HttpRequestError({ url: logsUrl, status: 502, body: { method: 'eth_getLogs' } });
+    const logged: string[] = [];
+    vi.mocked(console.log).mockImplementation((...a: unknown[]) => { logged.push(a.map(String).join(' ')); });
+    const env = { ...(envWith(kv({ 'watch:lastBlock': '100' })) as object), LOGS_RPC_URL: logsUrl, INDEXER_TOKEN: 'bearer-x' } as never;
+    await tick(env);
+    const res = await worker.fetch(new Request('https://indexer/watch', { method: 'POST', headers: { authorization: 'Bearer bearer-x' } }), env);
+    const body = await res.text();
+    expect(String(world.scanError)).toContain(TOKEN); // the library message does carry it
+    expect(body).toContain('"ok":false');
+    expect(body).not.toContain(TOKEN);
+    expect(body).not.toContain('rpc.example.test');
+    expect(logged.join('\n')).toContain('[watch]');
+    expect(logged.join('\n')).not.toContain(TOKEN);
   });
 });

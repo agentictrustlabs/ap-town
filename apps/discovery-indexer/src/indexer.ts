@@ -19,6 +19,7 @@ import { AGENT_KIND_PRED, AGENT_TYPE_PRED, agentKindClass, agentTypeClass } from
 import type { PushHostResolver } from '@agenticprimitives/a2a/standard';
 import { PROJECTORS, type ProjectCtx, type AttestationHit } from './projectors.js';
 import { custodyToken } from './custody.js';
+import { publicError } from './errors.js';
 
 export interface IndexerConfig {
   /** RPC for state reads (readContract enumeration, eth_getCode) — a reliable endpoint (e.g. Alchemy). */
@@ -334,7 +335,7 @@ export class DiscoveryIndexer {
       if (!name) continue; // not a named agent → not in the public discovery KB
       nodes.push(await this.projectAgent(sa, name, namehash(name), block, attestations, scanned));
      } catch (e) {
-      console.log('[indexer] projection failed for one agent, batch continues:', String(sa).slice(0, 64), String((e as Error)?.message ?? e).slice(0, 200));
+      console.log('[indexer] projection failed for one agent, batch continues:', String(sa).slice(0, 64), publicError(e, [this.cfg.rpcUrl, this.cfg.logsRpcUrl]));
       failed.push(sa);
      }
     }
