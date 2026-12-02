@@ -8,8 +8,10 @@
 //
 // What is a configured secret: a value whose configuration NAME matches the secret pattern below (`…TOKEN`,
 // `…PASSWORD`, `…_KEY`, …, not `…PUBLIC…`); a string under such a name inside a JSON-valued configuration
-// (`CLOUDFLARE_ACCOUNTS = [{"token": …}]`); a configured URL's password, a query value under a secret-shaped (or `k`)
-// parameter, and a key-shaped query value or path segment; and anything a script registers with `addRedactionConfig`.
+// (`CLOUDFLARE_ACCOUNTS = [{"token": …}]`); a configured URL's password and a query value under a credential-shaped
+// parameter (`k`, `token`, `sig`, …); and anything a script registers with `addRedactionConfig`. Registration is by
+// STRUCTURE and NAME only, never by how a value looks: a configured URL's host, path and other query values are public
+// (a portal path, a routing slug) and are never registered (fix-up 7 — a shape rule registered a public slug).
 //
 // What it does NOT do: decide what a route may say, or defend against an upstream that TRANSFORMS a secret (re-encodes,
 // splits, hashes or truncates it) — only the exact forms above are recognised. A secret the process did not get from
@@ -32,10 +34,10 @@ export interface Redactor {
   readonly needles: ReadonlyArray<readonly [string, string]>;
 }
 
-/** A URL part shaped like a key (an RPC provider's `/v2/<key>`, a `?apiKey=` value): long, opaque, letters AND digits,
- *  no separators a slug or a sentence has. An account address or hash (`0x…`) is public and is not one. */
-const KEYLIKE = (seg: string): boolean =>
-  seg.length >= 20 && /^[A-Za-z0-9_~.-]+$/.test(seg) && /\d/.test(seg) && /[a-z]/i.test(seg) && !/^0x[0-9a-f]+$/i.test(seg) && (seg.match(/[-.]/g)?.length ?? 0) <= 1;
+/** Whether a configuration NAME registers its whole value as a secret. */
+export function isSecretName(name: string): boolean {
+  return SECRET_NAME.test(name) && !PUBLIC_NAME.test(name);
+}
 
 /** A secret and its exact encoded forms: URL-encoded, URL-decoded, JSON-escaped (and the JSON form of each). */
 function addVariants(out: Map<string, string>, needle: string): void {
@@ -50,7 +52,8 @@ function b64(s: string): string {
   try { return btoa(s); } catch { return ''; }
 }
 
-/** The secret parts of a configured URL, each removed where it stands; the URL's public parts are left as they are. */
+/** The secret parts of a configured URL — its password, and a query value under a credential-shaped parameter name —
+ *  each removed where it stands. Its scheme, host, path and other query values are public and never registered. */
 function urlNeedles(out: Map<string, string>, raw: string): void {
   let u: URL;
   try { u = new URL(raw); } catch { return; }
@@ -63,9 +66,8 @@ function urlNeedles(out: Map<string, string>, raw: string): void {
     if (at < 0) continue;
     const name = safeDecode(pair.slice(0, at));
     const v = pair.slice(at + 1);
-    if (v && (SECRET_PARAM.test(name) || (SECRET_NAME.test(name) && !PUBLIC_NAME.test(name)) || KEYLIKE(safeDecode(v)))) addVariants(out, v);
+    if (v && (SECRET_PARAM.test(name) || isSecretName(name))) addVariants(out, v);
   }
-  for (const seg of u.pathname.split('/')) if (seg && KEYLIKE(safeDecode(seg))) addVariants(out, seg);
 }
 
 type Config = Readonly<Record<string, unknown>> | ReadonlyArray<readonly [string, unknown]>;
@@ -75,7 +77,7 @@ type Config = Readonly<Record<string, unknown>> | ReadonlyArray<readonly [string
 function addEntry(out: Map<string, string>, name: string, rawValue: string, depth: number): void {
   const value = rawValue.trim();
   if (!value) return;
-  const secret = SECRET_NAME.test(name) && !PUBLIC_NAME.test(name);
+  const secret = isSecretName(name);
   if (URL_VALUE.test(value)) urlNeedles(out, value);
   if (secret) {
     addVariants(out, value);

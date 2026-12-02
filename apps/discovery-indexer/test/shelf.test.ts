@@ -245,16 +245,13 @@ describe('a verification RPC outage is unknown, never invalid, and never disclos
   });
 });
 
-describe('a failed card read names the card by host and path only (fix-up 4)', () => {
-  it('no query string, no userinfo in the reason /shelf returns and the queue logs', async () => {
-    const cardUri = 'https://reader:hunter2pass@card.example/agents/carol.json?k=GATEWAYTOKEN123#frag';
+describe('a failed card read names the card as the public record gives it (fix-up 7, regression R7-6)', () => {
+  it('the reason /shelf returns keeps the record\'s path and routing query', async () => {
+    const cardUri = 'https://card.example/agents/card.json?agent=carol';
     const { deps } = harness({ file: await releasedFile(), records: { cardUri, a2aEndpoint: null } });
     const r = await projectShelfEntry(deps, hint);
     expect(r.status).toBe('skipped');
-    const reason = (r as { reason: string }).reason;
-    expect(reason).toContain('card.example/agents/carol.json');
-    expect(reason).not.toMatch(/GATEWAYTOKEN123|hunter2pass|reader|k=|frag/);
-    expect(JSON.stringify(r)).not.toMatch(/GATEWAYTOKEN123|hunter2pass/);
+    expect((r as { reason: string }).reason).toContain(cardUri);
   });
 });
 

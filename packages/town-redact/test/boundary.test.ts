@@ -1,7 +1,7 @@
 // Audit fix-up 5 — NO CONFIGURED SECRET LEAVES A PROCESS, checked at every boundary rather than site by site.
 //
-// Every Worker of this repository is started with a marker planted in every configured URL (userinfo, a key-shaped
-// path segment, a query value) and every secret-named variable. Every binding it has is hostile: any call on it fails
+// Every Worker of this repository is started with a marker planted in every configured URL (its password and a
+// credential query value) and every secret-named variable. Every binding it has is hostile: any call on it fails
 // with an error that quotes every planted value, and every outbound fetch is answered 503 with a body that echoes the
 // request URL, its headers and every planted value — an upstream that echoes what it was sent. Then every route the
 // source names is called (GET, and POST with a body that fits most routes), every MCP tool is called, and the queue and
@@ -22,7 +22,10 @@ const ROOT = resolve(__dirname, '../../..');
 const MARK = 'MKR';
 const URLISH = /URL|ENDPOINT|ORIGIN|RPC|_HOST$|_BASE$/i;
 const SECRETISH = /TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|(^|_)KEY($|_)|AUTH|COOKIE|WIRE|MNEMONIC|SEED/i;
-const markerUrl = (n: string) => `https://mkuser:${MARK}pw${n}@${n.toLowerCase().replace(/_/g, '-')}.upstream.invalid/${MARK}path${n}0123456789/api?k=${MARK}q${n}&v=1`;
+// A configured URL's secret parts are its password and its credential query values; its host, path and other query
+// values are public (fix-up 7: a key-SHAPED path segment or slug is not registered), so the marker is planted only in
+// the parts the rule registers. A key carried in a path must be configured under a secret-shaped name.
+const markerUrl = (n: string) => `https://mkuser:${MARK}pw${n}@${n.toLowerCase().replace(/_/g, '-')}.upstream.invalid/path${n}0123456789/api?k=${MARK}q${n}&v=1`;
 const markerToken = (n: string) => `${MARK}tok${n}x9`;
 
 /** Every planted value; an outbound echo quotes them all. */

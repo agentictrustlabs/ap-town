@@ -20,8 +20,6 @@ describe('redactorFor — what configuration is secret', () => {
   it('a configured URL\'s secret parts are removed where they stand; its public parts stay (fix-up 6)', () => {
     expect(r('HTTP request failed. URL: https://rpc.town.example/?k=QUERYKEY987654 body')).toBe('HTTP request failed. URL: https://rpc.town.example/?k=[redacted] body');
     expect(r('k=QUERYKEY987654')).toBe('k=[redacted]');
-    expect(r('POST https://eth.provider.example/v2/pathKey0123456789abcdef failed')).toBe('POST https://eth.provider.example/v2/[redacted] failed');
-    expect(r('/v2/pathKey0123456789abcdef')).toBe('/v2/[redacted]');
     expect(r('to https://indexer:PASSWORD55@graphdb.example/repositories/kb/statements')).toBe('to https://indexer:[redacted]@graphdb.example/repositories/kb/statements');
     expect(r(`Basic ${btoa('indexer:PASSWORD55')}`)).toBe('Basic [redacted]');
   });
@@ -30,6 +28,27 @@ describe('redactorFor — what configuration is secret', () => {
   });
   it('no configuration, no change', () => {
     expect(redactorFor({})('anything https://x.example/?k=123456789')).toBe('anything https://x.example/?k=123456789');
+  });
+});
+
+describe('registration is by name and structure, never by how a value looks (fix-up 7, regression R7-6)', () => {
+  // At 392d304 a redirect to a public slug kept it; fix-up 5's shape rule registered any long letters-and-digits path
+  // segment or query value of any configured URL, so `PORTAL_FIND`'s slug became `[redacted]` in a Location header.
+  const slugUrl = 'https://town.example/find/communityevents2026overview?tab=communityevents2026overview';
+  it('a public configured URL\'s path and query values are not registered', () => {
+    const r = redactorFor({ PORTAL_FIND: slugUrl, PROVIDER_URL: 'https://eth.provider.example/v2/pathKey0123456789abcdef' });
+    expect(r.needles).toEqual([]);
+    expect(r(`Location: ${slugUrl}`)).toBe(`Location: ${slugUrl}`);
+  });
+  it('discovery-web: the redirect to the configured portal keeps its slug and query', async () => {
+    const web = (await import('../../../../apps/discovery-web/worker/index.ts')).default as { fetch(r: Request, e: unknown): Promise<Response> };
+    const res = await web.fetch(new Request('https://discovery.example/?q=grief'), { PORTAL_FIND: slugUrl, REGISTRY: { fetch: async () => new Response('') } });
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('https://town.example/find/communityevents2026overview?tab=communityevents2026overview&q=grief');
+  });
+  it('a key carried in a URL is registered when its parameter or configuration name says it is one', () => {
+    const r = redactorFor({ PROVIDER_URL: 'https://eth.provider.example/rpc?apikey=pathKey0123456789abcdef', PROVIDER_API_KEY: 'otherKey0123456789' });
+    expect(r('https://eth.provider.example/rpc?apikey=pathKey0123456789abcdef otherKey0123456789')).toBe('https://eth.provider.example/rpc?apikey=[redacted] [redacted]');
   });
 });
 

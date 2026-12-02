@@ -5,7 +5,6 @@
 // by the SA. Adding a source = drop a FacetProjector here; the pipeline, store, and UI are unchanged.
 
 import { fetchTextBounded, type PushHostResolver } from '@agenticprimitives/a2a/standard';
-import { redactUrl } from './errors.js';
 import { parseCapabilityIds } from '@agenticprimitives/capability-claims';
 import { keccak256, toBytes, type Address, type Hex, type PublicClient } from 'viem';
 import { RESOLVER_ABI, NAME_REGISTRY_ABI, REGISTRY_ABI, REGISTRY_STATUS, PROFILE_RESOLVER_ABI, NAME_ATTR_RESOLVER_ABI, RELATIONSHIP_ABI, EDGE_STATUS } from './abi.js';
@@ -408,8 +407,9 @@ const offerings: FacetProjector = {
     const a2a = (await client.readContract({ address: nameResolver, abi: NAME_ATTR_RESOLVER_ABI, functionName: 'getString', args: [node, pred('a2aEndpoint')] }).catch(() => '')) as string;
     if (!a2a) return unknown();
     const url = `${a2a.replace(/\/$/, '')}/offerings?view=public`;
-    // A crawl reason names the URL by host and path only: never its userinfo or query string (fix-up 4).
-    const shown = redactUrl(url);
+    // A crawl reason names the URL as the on-chain record gives it, path and query included: it is public data. A
+    // configured secret in it is removed at the process boundary by the one exact-match rule (fix-up 7).
+    const shown = url;
     // ONE deadline for the whole crawl, started before the host is resolved (audit P9-11, fix-up 4): the package's own
     // timer starts only after its resolution step, so resolution and fetch are both bound to this signal as well.
     const deadline = new AbortController();
@@ -490,7 +490,7 @@ const offerings: FacetProjector = {
       };
     } catch (e) {
       if (deadline.signal.aborted) return unknown(`crawl ${shown} → did not answer within ${CRAWL_TIMEOUT_MS} ms`);
-      return unknown(`crawl ${shown} → ${String((e as Error)?.message ?? e).split(url).join(shown)}`);
+      return unknown(`crawl ${shown} → ${String((e as Error)?.message ?? e)}`);
     } finally {
       clearTimeout(timer);
     }
