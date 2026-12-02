@@ -33,6 +33,14 @@ export class MiniGraph {
     return this.group(parsed.where ?? [], [{}], '').length > 0;
   }
 
+  /** Evaluate a SELECT query: one row per solution, the projected variables' values. */
+  select(text: string): Array<Record<string, string>> {
+    const parsed = new Parser().parse(text);
+    if (parsed.queryType !== 'SELECT') throw new Error('mini-sparql: not a SELECT query');
+    const vars = (parsed.variables as Array<{ value: string }>).map((v) => v.value);
+    return this.group(parsed.where ?? [], [{}], '').map((b) => Object.fromEntries(vars.filter((v) => b[v]).map((v) => [v, b[v]!.value])));
+  }
+
   update(text: string): void {
     const parsed = new Parser().parse(text);
     if (parsed.type !== 'update') throw new Error('not an update');
@@ -151,6 +159,10 @@ export function graphDbFetch(graph: MiniGraph, refuse: (body: string) => number 
     const type = new Headers(init?.headers).get('content-type') ?? '';
     if (type.startsWith('application/sparql-query')) {
       queries.push(body);
+      if (/^\s*SELECT\b/i.test(body)) {
+        const rows = graph.select(body);
+        return Response.json({ head: {}, results: { bindings: rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, { type: 'literal', value: v }]))) } });
+      }
       return Response.json({ head: {}, boolean: graph.ask(body) });
     }
     bodies.push(body);

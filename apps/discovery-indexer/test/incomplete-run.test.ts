@@ -8,6 +8,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { revert } from './helpers/world.js';
 import { JsonLdFileStore, SparqlGraphStore } from '../src/store.js';
 import { PREDICATE, agentIri } from '../src/ontology.js';
 import { MiniGraph, graphDbFetch } from './helpers/mini-sparql.js';
@@ -34,7 +35,7 @@ async function indexer(store: unknown, fail: Fail) {
     getBlockNumber: async () => 100n,
     getCode: async () => '0x6001',
     getLogs: async (a: { address?: string; event: { name: string } }) => {
-      if (fail === 'custodyLogs' && a.address) throw new Error('logs upstream 503');
+      if (fail === 'custodyLogs' && a.address && a.address !== cfg.attestationRegistry) throw new Error('logs upstream 503');
       return a.address && a.event.name === 'CustodianAdded' ? [{ args: { owner: OWNER } }] : [];
     },
     readContract: async (a: { functionName: string; args: string[] }) => {
@@ -43,7 +44,7 @@ async function indexer(store: unknown, fail: Fail) {
         case 'childNode': if (fail === 'childNode') throw new Error('temporary RPC failure'); return NODE;
         case 'resolveName': return A;
         case 'reverseResolveString': return a.args[0] === A ? 'aaaa.me' : '';
-        default: throw new Error('not on this fake chain');
+        default: throw revert(a.functionName); // the chain's answer: nothing here
       }
     },
   };

@@ -17,7 +17,7 @@
 //
 // A hint is only a hint: `{owner, entryId}` — two public identifiers, no content. Losing one costs freshness; forging one
 // costs a read of the owner's own public lane, which answers exactly what it answers anyone.
-import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, hashMessage, type Address, type Hex, type PublicClient } from 'viem';
+import { hashMessage, type Address, type Hex, type PublicClient } from 'viem';
 import { parseSessionWrappedSignature, verifySessionLeafSignatureAt } from '@agenticprimitives/a2a';
 import { fetchTextBounded, OUTBOUND_CARD_MAX_BYTES } from '@agenticprimitives/a2a/standard';
 import { hashDelegation } from '@agenticprimitives/delegation';
@@ -25,7 +25,7 @@ import { canonicalDigest, computeLockDigest, computeReleaseId } from '@agenticpr
 import { PUBLISHED_WORK_TERMS as W, SHELF_GRAPH } from '@agenticprimitives/ontology';
 import { iri, lit } from './sparql-terms.js';
 import { writePassages, type VectorWriter, type WorkersAi } from './vectors.js';
-import { publicError } from './errors.js';
+import { isChainAnswer, publicError } from './errors.js';
 
 export interface ShelfHint { owner: string; entryId: string }
 
@@ -152,10 +152,6 @@ async function readWhole(deps: ShelfDeps, endpoint: string, entryId: string): Pr
  *  what is indexed stays and the hint is retried. */
 export class ChainUnreadable extends Error {
   constructor(readonly causeError: unknown) { super('the chain could not be read'); }
-}
-/** A read that reverted, or found no contract to ask, is the chain's ANSWER; any other failure is an outage. */
-function isChainAnswer(e: unknown): boolean {
-  return e instanceof BaseError && !!e.walk((x) => x instanceof ContractFunctionRevertedError || x instanceof ContractFunctionZeroDataError);
 }
 
 /** (b) + (c): the release reproduces from the served content, the text is the committed text, and the owner signed.

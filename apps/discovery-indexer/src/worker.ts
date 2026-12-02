@@ -134,7 +134,8 @@ type TickResult =
  *  carry the gateway token. */
 export async function watchTick(env: Env): Promise<TickResult> {
   try {
-    const idx = new DiscoveryIndexer(cfg(env), store(env));
+    const kb = store(env);
+    const idx = new DiscoveryIndexer(cfg(env), kb);
     const raw = await env.INDEXER_STATE?.get(STATE_KEY);
     const legacy = raw == null || /^\d+$/.test(raw.trim()) ? await env.INDEXER_STATE?.get(LEGACY_RETRY_KEY) : null;
     const state = readWatchState(raw, legacy);
@@ -158,7 +159,7 @@ export async function watchTick(env: Env): Promise<TickResult> {
     const retryTake = retry.slice(0, AGENTS_MAX - freshTake.length);
     const batch = [...freshTake, ...retryTake] as Address[]; // bound per-tick projection work
     const r = batch.length ? await idx.projectAgents(batch) : null;
-    if (r?.nodes.length) await agentPassages(env, r.nodes);
+    if (r?.nodes.length) await agentPassages(env, r.nodes, kb);
     for (const x of r?.refusedChildren ?? []) console.log('[watch] offering refused (past a bound; what is indexed is kept):', x.smartAgent, x.reason);
     const pending = queue.slice(freshTake.length);
     const owedNow = new Set(pending);
@@ -208,10 +209,14 @@ function cfg(env: Env): IndexerConfig {
 
 /** Spec 413 — restate each projected agent's own public description as a retrieval passage. Never fatal to the
  *  A-box projection it follows: the KB row is written either way, and a passage that failed says so. */
-async function agentPassages(env: Env, nodes: AgentNode[]): Promise<number | 'unbound' | { error: string }> {
-  if (!env.AI || !env.KB_VECTORS) return 'unbound';
-  try { return await writeAgentPassages(env.AI, env.KB_VECTORS, nodes); }
-  catch (e) { const error = publicError(e); console.log('[passages]', error); return { error }; }
+async function agentPassages(env: Env, nodes: AgentNode[], kb: SparqlGraphStore): Promise<{ passages: number | 'unbound' | { error: string }; passagesUntouched?: Array<{ smartAgent: string; reason: string }> }> {
+  if (!env.AI || !env.KB_VECTORS) return { passages: 'unbound' };
+  try {
+    // An agent whose offerings were not all observed takes them from the graph, read after the write (audit R9-4).
+    const r = await writeAgentPassages(env.AI, env.KB_VECTORS, nodes, undefined, (n) => kb.storedOfferingDescriptions(n));
+    for (const u of r.untouched) console.log('[passages] left as it is:', u.smartAgent, publicError(u.reason, [env.GRAPHDB_URL, env.GRAPHDB_QUERY_URL]));
+    return { passages: r.written, ...(r.untouched.length ? { passagesUntouched: r.untouched.map((u) => ({ smartAgent: u.smartAgent, reason: publicError(u.reason, [env.GRAPHDB_URL, env.GRAPHDB_QUERY_URL]) })) } : {}) };
+  } catch (e) { const error = publicError(e); console.log('[passages]', error); return { passages: { error } }; }
 }
 
 /** The service binding that serves `host` per `LANE_ROUTES` (exact host or `*.suffix`), or null for an external host. */
@@ -282,8 +287,9 @@ app.post('/project', async (c) => {
   const agents = Array.isArray(body.agents) ? body.agents.filter((x): x is string => typeof x === 'string').slice(0, AGENTS_MAX) : [];
   if (!agents.length) return c.json({ ok: false, error: 'agents[] required' }, 400);
   try {
-    const { nodes, ...r } = await new DiscoveryIndexer(cfg(c.env), store(c.env)).projectAgents(agents as Address[]);
-    return c.json({ ok: true, ...r, passages: await agentPassages(c.env, nodes) });
+    const kb = store(c.env);
+    const { nodes, ...r } = await new DiscoveryIndexer(cfg(c.env), kb).projectAgents(agents as Address[]);
+    return c.json({ ok: true, ...r, ...(await agentPassages(c.env, nodes, kb)) });
   } catch (e) {
     return c.json({ ok: false, error: publicError(e, [c.env.RPC_URL, c.env.LOGS_RPC_URL, c.env.GRAPHDB_URL]) }, 502);
   }

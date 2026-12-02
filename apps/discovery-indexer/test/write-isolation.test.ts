@@ -2,6 +2,7 @@
 // its neighbours or the tick; an agent the store did not write is not reported as projected and gets no passage;
 // a chain read that FAILS is retried, never taken for "this agent has no name".
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { revert } from './helpers/world.js';
 import { SparqlGraphStore, type AboxStore, type AgentNode } from '../src/store.js';
 import { DiscoveryIndexer, type IndexerConfig } from '../src/indexer.js';
 
@@ -50,7 +51,7 @@ function indexerOver(reverse: (sa: string) => Promise<string>, store: AboxStore)
     getLogs: async () => [],
     readContract: async (a: { functionName: string; args: string[] }) => {
       if (a.functionName === 'reverseResolveString') return reverse(String(a.args[0]));
-      throw new Error('not on this fake chain');
+      throw revert(a.functionName); // the chain's answer: nothing here
     },
   };
   Object.assign(idx as object, { client, logsClient: client });

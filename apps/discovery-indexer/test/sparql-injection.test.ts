@@ -6,6 +6,7 @@ import { PROJECTORS } from '../src/projectors.js';
 import { SparqlGraphStore, type AgentNode } from '../src/store.js';
 import { iri, lit, num, term } from '../src/sparql-terms.js';
 import { callerRefusal } from '../src/worker.js';
+import { PREDICATE, offeringIri } from '../src/ontology.js';
 
 const SA = ('0x' + 'aa'.repeat(20)) as `0x${string}`;
 const VICTIM = '0x' + '11'.repeat(20);
@@ -143,18 +144,11 @@ describe('a crawled card projects to exactly the intended triples (audit P9-1)',
 describe('an incomplete offerings list never deletes indexed offerings (audit P9-4 / ADR-0013, fix-up)', () => {
   const offs = (n: number) => Array.from({ length: n }, (_, i) => ({ skillId: `s.${i}` }));
   it.each([
-    ['more offerings than are indexed', { agentId: SA, offerings: offs(201) }],
     ['no offerings field', { agentId: SA }],
     ['an offerings field that is not a list', { agentId: SA, offerings: { skillId: 'x' } }],
-    ['an entry that is not an object', { agentId: SA, offerings: [{ skillId: 'a' }, 7] }],
-    // fix-up 2 — an entry the projector would have to DROP makes the list partial, not shorter
-    ['an entry with no skillId', { agentId: SA, offerings: [{ skillId: 'a' }, { name: 'nameless' }] }],
-    ['an entry whose skillId is not a string', { agentId: SA, offerings: [{ skillId: 'a' }, { skillId: 42 }] }],
-    ['an entry whose skillId is empty', { agentId: SA, offerings: [{ skillId: '' }] }],
-    // fix-up 3 — a card that says its own read failed is not an empty list; a skillId of blanks names no skill
+    // fix-up 3 — a card that says its own read failed is not an empty list
     ['a card reporting ok:false with an empty list', { ok: false, agentId: SA, offerings: [] }],
     ['a card reporting ok:false with a list', { ok: false, agentId: SA, offerings: [{ skillId: 'a' }] }],
-    ['an entry whose skillId is only whitespace', { agentId: SA, offerings: [{ skillId: 'a' }, { skillId: ' \t\n ' }] }],
   ])('%s is unknown: the store keeps the agent\'s children', async (_label, card) => {
     const facet = await offeringsFacetFor(card);
     expect(facet.present).toBe(false);
@@ -162,10 +156,32 @@ describe('an incomplete offerings list never deletes indexed offerings (audit P9
     const { body } = await flushed([node(SA, [facet])]);
     expect(body).not.toContain('hasOffering> ?c');
   });
-  it('a complete list of 200 is a successful crawl', async () => {
-    const facet = await offeringsFacetFor({ agentId: SA, offerings: offs(200) });
+  // Fix-up 9 (rule 2, audit R9-2): a malformed ENTRY is refused alone. It names no stored offering, so no stored offering
+  // is deleted on this write; its valid sibling is written.
+  it.each([
+    ['an entry that is not an object', { agentId: SA, offerings: [{ skillId: 'a' }, 7] }],
+    ['an entry with no skillId', { agentId: SA, offerings: [{ skillId: 'a' }, { name: 'nameless' }] }],
+    ['an entry whose skillId is not a string', { agentId: SA, offerings: [{ skillId: 'a' }, { skillId: 42 }] }],
+    ['an entry whose skillId is only whitespace', { agentId: SA, offerings: [{ skillId: 'a' }, { skillId: ' \t\n ' }] }],
+  ])('%s is refused alone: the sibling is written, no stored offering is deleted', async (_label, card) => {
+    const facet = await offeringsFacetFor(card);
     expect(facet.present).toBe(true);
-    expect(facet.children).toHaveLength(200);
+    expect(facet.children?.map((c) => c.data[PREDICATE.skillId])).toEqual(['a']);
+    expect(facet.refusedChildren).toEqual([expect.objectContaining({ iri: null, unidentified: true })]);
+    const { body } = await flushed([node(SA, [facet])]);
+    expect(body).not.toContain('hasOffering> ?c');
+    expect(body).toContain(offeringIri(34348, SA, 'a'));
+  });
+  it('an entry whose skillId is empty, alone, is refused; nothing stored is deleted', async () => {
+    const facet = await offeringsFacetFor({ agentId: SA, offerings: [{ skillId: '' }] });
+    expect(facet.children).toEqual([]);
+    const { body } = await flushed([node(SA, [facet])]);
+    expect(body).not.toContain('hasOffering> ?c');
+  });
+  it('a complete list of 201 is a successful crawl (the count bound is far above a public card: audit R9-2)', async () => {
+    const facet = await offeringsFacetFor({ agentId: SA, offerings: offs(201) });
+    expect(facet.present).toBe(true);
+    expect(facet.children).toHaveLength(201);
   });
 });
 

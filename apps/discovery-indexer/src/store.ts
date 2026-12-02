@@ -3,7 +3,7 @@
 // The discovery API queries this; the UI renders it. Default: JSON-LD file (zero infra). Production:
 // GraphDB at agentkg.io via SPARQL UPDATE.
 
-import { writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, mkdir, readFile, rename, unlink, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { CLASS, NS, PREDICATE, agentIri } from './ontology.js';
 import { iri, lit, num, bool, term, isIriRef, IRI_MAX } from './sparql-terms.js';
@@ -45,9 +45,16 @@ export interface ProjectedFacet {
   childLink?: string;
   /** If not yet implemented: the on-chain source this projector will read. */
   pending?: string;
-  /** Children this read saw but refused to write (a value past a bound), with why. A named child (`iri`) keeps the node
-   *  the graph already holds for it; `iri: null` is a child that cannot be named, and the facet is then unknown. */
-  refusedChildren?: Array<{ iri: string | null; reason: string }>;
+  /** Children this read saw but refused to write (a value past a bound, a malformed entry), with why. Each keeps what is
+   *  stored for it, and its siblings are written (rule 2, audit R9-2/R9-4): a named child (`iri`) keeps the node the graph
+   *  holds under that IRI; `iri: null` is a child whose IRI is past the IRI bound, and every stored child the store could
+   *  not have named is kept; `unidentified` is an entry that names no child at all, so no stored child of this link is
+   *  deleted by this write (the valid siblings are still replaced). */
+  refusedChildren?: Array<{ iri: string | null; reason: string; unidentified?: true }>;
+  /** Set when the facet's read did NOT complete (a crawl that failed, an attestation sweep that did not run or could not
+   *  read every chunk): `children` is then undefined and the store keeps what it holds for this facet — its child nodes,
+   *  and these agent-level predicates, which only this facet writes (rule 1, audit R9). */
+  keeps?: string[];
 }
 
 export interface AgentNode {
@@ -89,9 +96,12 @@ export interface AboxStore {
   readonly superseded?: ReadonlyArray<{ smartAgent: string; error: string }>;
   /** After `flush`: why a requested full custody replacement was not made, or null/absent when it was (or none was asked). */
   readonly custodyNotReplaced?: string | null;
-  /** True when `flush` replaces EVERYTHING the store holds (a snapshot file): it can keep nothing it was not given, so a
-   *  full run writes to it only when the run observed everything (audit R8-1). */
+  /** True when `flush` replaces EVERYTHING the store holds (a snapshot file): a full run writes to it only when every agent
+   *  and the custody set were read completely (audit R8-1, R9-3). */
   readonly replacesWhole?: boolean;
+  /** After `flush` of a whole-replacing store: why the snapshot was NOT replaced (it holds a later block, it cannot be read,
+   *  no observation block was given), or null when it was. */
+  readonly snapshotNotWritten?: string | null;
 }
 
 const FACET_PRED: Record<string, string> = {
@@ -110,7 +120,32 @@ const CHILD_LINK_PREDICATES = [PREDICATE.hasOffering, PREDICATE.hasRelationship,
 
 const SH_CONFORMS = 'http://www.w3.org/ns/shacl#conforms';
 
-function nodeToJsonLd(n: AgentNode) {
+type JsonLdNode = Record<string, unknown>;
+type StoredChild = { iri?: unknown };
+
+/** One agent as the snapshot writes it. `prev` is the same agent in the snapshot being replaced (from a block at or before
+ *  this one): what this projection could not observe is carried from it, never dropped (rules 1 and 2, audit R9).
+ *  - a facet whose read did not complete (`children` undefined, `keeps` set) keeps its previous entry whole;
+ *  - a refused child keeps its previous copy (by IRI; an unnameable or unidentified refusal keeps every previous child
+ *    of that facet that this projection did not write), and the valid siblings are the new ones. */
+function nodeToJsonLd(n: AgentNode, prev?: JsonLdNode) {
+  const facetKey = (f: ProjectedFacet) => FACET_PRED[f.kind] ?? `${NS.ap}has_${f.kind}`;
+  const entries: Array<[string, unknown]> = [];
+  for (const f of n.facets) {
+    const key = facetKey(f);
+    const before = prev?.[key] as Record<string, unknown> | undefined;
+    if (f.children === undefined && f.keeps) { if (before) entries.push([key, before]); continue; }
+    if (!f.present) continue;
+    let children: unknown[] | undefined = f.children;
+    if (f.refusedChildren?.length && Array.isArray(before?.['ap:children'])) {
+      const fresh = new Set((f.children ?? []).map((c) => c.iri));
+      const named = new Set(f.refusedChildren.filter((r) => r.iri && !r.unidentified).map((r) => r.iri));
+      const keepAll = f.refusedChildren.some((r) => !r.iri || r.unidentified);
+      const kept = (before['ap:children'] as StoredChild[]).filter((c) => typeof c?.iri === 'string' && !fresh.has(c.iri) && (keepAll || named.has(c.iri)));
+      children = [...(f.children ?? []), ...kept];
+    }
+    entries.push([key, { ...f.data, 'sh:shape': f.shapeIri, 'sh:conforms': f.conforms, ...(children?.length ? { 'ap:children': children } : {}) }]);
+  }
   const present = n.facets.filter((f) => f.present);
   return {
     '@id': agentIri(n.chainId, n.smartAgent),
@@ -119,21 +154,36 @@ function nodeToJsonLd(n: AgentNode) {
     [PREDICATE.name]: n.name,
     [PREDICATE.node]: n.node,
     'sh:conforms': present.every((f) => f.conforms),
-    ...Object.fromEntries(present.map((f) => [
-      FACET_PRED[f.kind] ?? `${NS.ap}has_${f.kind}`,
-      { ...f.data, 'sh:shape': f.shapeIri, 'sh:conforms': f.conforms, ...(f.children?.length ? { 'ap:children': f.children } : {}) },
-    ])),
+    ...Object.fromEntries(entries),
     'ap:facetCoverage': n.facets.map((f) => ({ kind: f.kind, present: f.present, pending: f.pending ?? null })),
     'prov:wasDerivedFrom': n.provenance.source,
     [PREDICATE.blockNumber]: n.provenance.block,
   };
 }
 
-/** JSON-LD file store — the zero-infra default. */
+/** The key under which a snapshot names the block it was observed at (audit R9-1). */
+export const SNAPSHOT_BLOCK = 'ap:snapshotBlock';
+const LOCK_WAIT_MS = 10_000;
+
+/** The block a snapshot was observed at: its `ap:snapshotBlock`; a snapshot written before that key existed is as new as
+ *  the newest agent it holds (every agent node carries the block it was read at). */
+function snapshotBlockOf(doc: Record<string, unknown>): number {
+  const b = doc[SNAPSHOT_BLOCK];
+  if (typeof b === 'number' && Number.isInteger(b)) return b;
+  const blocks = (Array.isArray(doc['@graph']) ? doc['@graph'] : []).map((x) => (x as JsonLdNode)?.[PREDICATE.blockNumber]).filter((x): x is number => typeof x === 'number');
+  return blocks.length ? Math.max(...blocks) : -1;
+}
+
+/** JSON-LD file store — the zero-infra default. Its flush replaces the whole file, so it is written only by a full run
+ *  that read every agent and the custody set completely (`setCustodyTokens` gives it the run's block), and only over a
+ *  snapshot observed at the same block or an earlier one (rule 1, audit R9-1). The comparison and the replacement run
+ *  under an exclusive lock file, and the new file is renamed into place, so two runs cannot interleave a write. */
 export class JsonLdFileStore implements AboxStore {
   readonly replacesWhole = true;
+  snapshotNotWritten: string | null = null;
   private nodes = new Map<string, AgentNode>();
   private custody: string[] = [];
+  private block: number | null = null;
   constructor(private path: string) {}
   async upsert(nodes: AgentNode[]) {
     for (const n of nodes) {
@@ -141,19 +191,62 @@ export class JsonLdFileStore implements AboxStore {
       if (n.custodyTokens?.length) this.custody = [...new Set([...this.custody, ...n.custodyTokens])];
     }
   }
-  async setCustodyTokens(tokens: string[], _atBlock: bigint | number) { this.custody = tokens; }
+  async setCustodyTokens(tokens: string[], atBlock: bigint | number) { this.custody = tokens; this.block = Number(atBlock); }
   async addCustodyTokens(tokens: string[]) { this.custody = [...new Set([...this.custody, ...tokens])]; }
   async flush() {
-    const doc = {
-      '@context': { ap: NS.ap, apnam: NS.apnam, apreg: NS.apreg, apdisc: NS.apdisc, sh: 'http://www.w3.org/ns/shacl#', prov: 'http://www.w3.org/ns/prov#' },
-      '@graph': [...this.nodes.values()].map(nodeToJsonLd),
-      // Custody membership (ADR-0040): opaque, reproducible tokens in a separate named graph — no agent link.
-      [CUSTODY_GRAPH]: this.custody.map((t) => ({ '@id': custodyMemberIri(t as `0x${string}`), '@type': CUSTODY_MEMBER_CLASS })),
-    };
+    this.snapshotNotWritten = null;
+    const block = this.block;
+    if (block === null) {
+      this.snapshotNotWritten = 'snapshot not written: a snapshot is replaced only by a full run (no complete custody set and block were given)';
+      return;
+    }
     await mkdir(dirname(this.path), { recursive: true });
-    await writeFile(this.path, JSON.stringify(doc, null, 2));
+    const lock = `${this.path}.lock`;
+    const held = await acquireLock(lock);
+    if (!held) { this.snapshotNotWritten = `snapshot not written: ${lock} is held by another writer (remove it if no run is in progress)`; return; }
+    try {
+      let prev: Record<string, unknown> | null = null;
+      try { prev = JSON.parse(await readFile(this.path, 'utf8')) as Record<string, unknown>; }
+      catch (e) {
+        if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          this.snapshotNotWritten = `snapshot not written: the existing snapshot cannot be read, so it cannot be compared (${clip(String((e as Error)?.message ?? e), 120)})`;
+          return;
+        }
+      }
+      const prevBlock = prev ? snapshotBlockOf(prev) : -1;
+      if (prevBlock > block) {
+        this.snapshotNotWritten = `snapshot not written: it holds block ${prevBlock}, after this run's ${block}`;
+        return;
+      }
+      const prevNodes = new Map<string, JsonLdNode>();
+      for (const x of Array.isArray(prev?.['@graph']) ? (prev!['@graph'] as JsonLdNode[]) : []) if (typeof x?.['@id'] === 'string') prevNodes.set(x['@id'], x);
+      const doc = {
+        '@context': { ap: NS.ap, apnam: NS.apnam, apreg: NS.apreg, apdisc: NS.apdisc, sh: 'http://www.w3.org/ns/shacl#', prov: 'http://www.w3.org/ns/prov#' },
+        [SNAPSHOT_BLOCK]: block,
+        '@graph': [...this.nodes.values()].map((n) => nodeToJsonLd(n, prevNodes.get(agentIri(n.chainId, n.smartAgent)))),
+        // Custody membership (ADR-0040): opaque, reproducible tokens in a separate named graph — no agent link.
+        [CUSTODY_GRAPH]: this.custody.map((t) => ({ '@id': custodyMemberIri(t as `0x${string}`), '@type': CUSTODY_MEMBER_CLASS })),
+      };
+      const tmp = `${this.path}.${process.pid}.${Date.now()}.tmp`;
+      await writeFile(tmp, JSON.stringify(doc, null, 2));
+      await rename(tmp, this.path);
+    } finally {
+      await unlink(lock).catch(() => undefined);
+    }
   }
   describe() { return `JSON-LD file → ${this.path}`; }
+}
+
+/** Create `path` exclusively, waiting up to LOCK_WAIT_MS for another writer to release it. False when it stays held. */
+async function acquireLock(path: string): Promise<boolean> {
+  const until = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { await (await open(path, 'wx')).close(); return true; }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST' || Date.now() > until) return false;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
 }
 
 export interface SparqlAuth {
@@ -169,7 +262,7 @@ export { lit, iri, isIriRef };
 
 /** Every statement ONE agent projects, built only from the term constructors (iri/lit/num/term). Throws if any
  *  value is not expressible — the caller drops that agent alone. */
-function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; freshChildren: Array<[string, string]>; childNodes: Array<{ node: string; triples: string[] }>; keptChildren: string[]; keepUnnameable: boolean } {
+function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; freshChildren: Array<[string, string]>; childNodes: Array<{ node: string; triples: string[] }>; keptChildren: string[]; keepUnnameable: boolean; keepAllOf: Set<string>; keptPredicates: string[] } {
   if (!Number.isInteger(n.chainId)) throw new Error('chainId is not an integer');
   const sIri = agentIri(n.chainId, n.smartAgent);
   const s = iri(sIri);
@@ -177,6 +270,9 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
   const childNodes: Array<{ node: string; triples: string[] }> = [];
   const keptChildren: string[] = [];
   let keepUnnameable = false;
+  const keepAllOf = new Set<string>();
+  // An unobserved facet's agent-level predicates stay as indexed (rule 1): its read did not complete.
+  const keptPredicates = n.facets.filter((f) => f.children === undefined && f.keeps?.length).flatMap((f) => f.keeps!.map((p) => iri(p)));
   const t = [`${s} a ${iri(CLASS.Agent)} .`, `${s} ${iri(PREDICATE.smartAgent)} ${lit(n.smartAgent)} .`];
   if (n.kindClass) t.push(`${s} a ${iri(n.kindClass)} .`); // agent-kind subclass, when declared on-chain
   if (n.derivedClass) t.push(`${s} a ${iri(n.derivedClass)} .`); // derived type (spec 346), when declared on-chain
@@ -198,7 +294,8 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
     // marks a SUCCESSFUL read → that link predicate is refreshed; `undefined` is "unknown" and preserves (ADR-0013).
     if (Array.isArray(f.children)) {
       for (const r of f.refusedChildren ?? []) {
-        if (r.iri) keptChildren.push(iri(r.iri));
+        if (r.unidentified) { if (f.childLink) keepAllOf.add(f.childLink); }
+        else if (r.iri) keptChildren.push(iri(r.iri));
         else keepUnnameable = true;
       }
       for (const c of f.children) freshChildren.push([c.linkPredicate, s]);
@@ -217,7 +314,7 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
       }
     }
   }
-  return { subject: s, triples: t, freshChildren, childNodes, keptChildren, keepUnnameable };
+  return { subject: s, triples: t, freshChildren, childNodes, keptChildren, keepUnnameable, keepAllOf, keptPredicates };
 }
 
 /** The repository a GraphDB / RDF4J `…/statements` update URL belongs to, or null when the URL's PATH does not end in
@@ -309,7 +406,10 @@ export class SparqlGraphStore implements AboxStore {
           //     store could not have named (an IRI past the bound) is then left as it is (audit R8-2).
           const kept = (built.keptChildren.length ? ` FILTER(?c NOT IN (${built.keptChildren.join(', ')}))` : '')
             + (built.keepUnnameable ? ` FILTER(STRLEN(STR(?c)) <= ${IRI_MAX})` : '');
+          //     A refused entry that names no child at all (audit R9) keeps every stored child of its link: nothing of that
+          //     link is deleted, the valid siblings are replaced below.
           for (const link of new Set(built.freshChildren.map(([l]) => l))) {
+            if (built.keepAllOf.has(link)) continue;
             const lp = iri(link);
             stmts.push(`DELETE { ?c ?p ?o } WHERE { ${s} ${lp} ?c . ?c ?p ?o FILTER(?p != ${iri(PREDICATE.ofAgent)} || ?o = ${s})${kept} ${fresh} ${childFresh('?c')} }`);
             stmts.push(`DELETE { ${s} ${lp} ?c } WHERE { ${s} ${lp} ?c${kept} ${fresh} ${childFresh('?c')} }`);
@@ -321,7 +421,9 @@ export class SparqlGraphStore implements AboxStore {
           }
           // (b) Idempotent reset of the agent's OWN triples — PRESERVING every child link so a failed/absent read never
           //     orphans previously-indexed children (fresh ones were already cleared in (a)).
-          stmts.push(`DELETE { ${s} ?p ?o } WHERE { ${s} ?p ?o FILTER(${keepLinks}) ${fresh} }`);
+          //     An unobserved facet's own agent-level predicates are kept as well (rule 1, audit R9).
+          const keptPreds = built.keptPredicates.length ? ` && ?p NOT IN (${built.keptPredicates.join(', ')})` : '';
+          stmts.push(`DELETE { ${s} ?p ?o } WHERE { ${s} ?p ?o FILTER(${keepLinks}${keptPreds}) ${fresh} }`);
           // (c) The agent, and its custody tokens in the same request: an agent that is not written leaves no tokens,
           //     and there is no later custody write that can fail after the agents stand (fix-up 2).
           const custody = (n.custodyTokens ?? []).map((t) => `${iri(custodyMemberIri(t as `0x${string}`))} a ${iri(CUSTODY_MEMBER_CLASS)} .`);
@@ -424,6 +526,18 @@ export class SparqlGraphStore implements AboxStore {
     const body = (await res.json().catch(() => null)) as { boolean?: unknown } | null;
     if (typeof body?.boolean !== 'boolean') throw new Error('SPARQL ASK answered no boolean');
     return body.boolean;
+  }
+  /** The offering descriptions the graph holds for `n` now — after a write that kept refused or unobserved offerings, the
+   *  valid new ones and the retained stored copies together (rule 2, audit R9-4). Throws when it cannot be asked. */
+  async storedOfferingDescriptions(n: AgentNode): Promise<string[]> {
+    if (!this.queryEndpoint) throw new Error('no query endpoint is configured to read the stored offerings');
+    const q = `SELECT ?d WHERE { ${iri(agentIri(n.chainId, n.smartAgent))} ${iri(PREDICATE.hasOffering)} ?c . ?c ${iri(PREDICATE.offeringDescription)} ?d }`;
+    const res = await fetch(this.queryEndpoint, { method: 'POST', headers: { ...this.headers(), 'content-type': 'application/sparql-query', accept: 'application/sparql-results+json' }, body: q });
+    if (!res.ok) throw new Error(`SPARQL query failed: ${res.status}`);
+    const body = (await res.json().catch(() => null)) as { results?: { bindings?: Array<{ d?: { value?: unknown } }> } } | null;
+    const rows = body?.results?.bindings;
+    if (!Array.isArray(rows)) throw new Error('SPARQL SELECT answered no bindings');
+    return rows.map((r) => r.d?.value).filter((v): v is string => typeof v === 'string');
   }
   /** Spec 413 — one raw SPARQL 1.1 update (the shelf projector's graph writes), with the store's own credentials. */
   async update(stmt: string): Promise<void> {

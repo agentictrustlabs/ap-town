@@ -7,6 +7,7 @@
 //  · an agent's custody tokens are written in the SAME request as the agent, so an agent that is not written leaves
 //    no tokens, and no separate custody write can fail after the agents stand.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { revert } from './helpers/world.js';
 import { SparqlGraphStore, type AgentNode, type ProjectedFacet } from '../src/store.js';
 import { PREDICATE, RELATIONSHIP_EDGE_CLASS, agentIri, relationshipEdgeIri } from '../src/ontology.js';
 import { CUSTODY_GRAPH, custodyMemberIri } from '../src/custody.js';
@@ -147,7 +148,7 @@ describe('the targeted projection (fix-up 2)', () => {
       readContract: async (a: { functionName: string; args: string[]; blockNumber?: bigint }) => {
         reads.push({ functionName: a.functionName, blockNumber: a.blockNumber });
         if (a.functionName === 'reverseResolveString') return `${String(a.args[0]).slice(2, 6)}.me`;
-        throw new Error('not on this fake chain');
+        throw revert(a.functionName); // the chain's answer: nothing here
       },
     };
     Object.assign(idx as object, { client, logsClient: client });
@@ -307,7 +308,7 @@ describe('the custody replacement agrees with the agent state the graph holds (a
     vi.stubGlobal('fetch', graphDbFetch(g, (body) => (body.includes('DELETE { GRAPH') ? 503 : null)).fetch);
     const idx = new DiscoveryIndexer({ rpcUrl: 'https://rpc.invalid', logsRpcUrl: 'https://logs.invalid', chainId: CHAIN, tlds: [], attestLookback: 0, attestChunk: 1999, custodyWindow: 0, attestationRegistry: '0x' + '06'.repeat(20) } as never, new SparqlGraphStore('https://graphdb.invalid/statements', {}, QUERY));
     // The pinned-read probe is answered; no TLD is walked, so no other read is made.
-    const client = { getBlockNumber: async () => 100n, getLogs: async () => [], readContract: async (a: { functionName: string }) => { if (a.functionName === 'reverseResolveString') return ''; throw new Error('no chain'); } };
+    const client = { getBlockNumber: async () => 100n, getLogs: async () => [], readContract: async (a: { functionName: string }) => { if (a.functionName === 'reverseResolveString') return ''; throw revert(a.functionName); } };
     Object.assign(idx as object, { client, logsClient: client });
     const r = await idx.run();
     expect(r.custodyNotReplaced).toMatch(/replacement request failed: 503/);
@@ -406,7 +407,7 @@ describe('a chain read the RPC could not make is unknown, never "no such agent" 
             if (opts.failResolveOnce && !failed) { failed = true; throw new Error('upstream timeout'); }
             return A;
           case 'reverseResolveString': return a.args[0] === A ? 'aaaa.me' : '';
-          default: throw new Error('not on this fake chain');
+          default: throw revert(a.functionName); // the chain's answer: nothing here
         }
       },
     };

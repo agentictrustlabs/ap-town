@@ -104,30 +104,55 @@ export async function writePassages(ai: WorkersAi, index: VectorWriter, p: Passa
 }
 
 /** The A-box text of one agent, restated as a passage. Only the literals the KB already publishes; `null` when the
- *  agent says nothing about itself beyond its name (a name alone is `kb.question`'s, not a passage). */
-export function agentPassageText(node: AgentNode): string | null {
+ *  agent says nothing about itself beyond its name (a name alone is `kb.question`'s, not a passage). `offerings`, when
+ *  given, replaces the offering descriptions read off the projection — the descriptions the store HOLDS for the agent. */
+export function agentPassageText(node: AgentNode, offerings?: string[]): string | null {
   const keys = [PREDICATE.displayName, PREDICATE.description, PREDICATE.nameDescription, PREDICATE.focusAreas];
   const lines: string[] = [];
   const said = (v: unknown) => { for (const s of Array.isArray(v) ? v : [v]) if (typeof s === 'string' && s.trim() && !lines.includes(s.trim())) lines.push(s.trim()); };
   for (const f of node.facets) {
     if (!f.present) continue;
     for (const k of keys) said(f.data[k]);
-    for (const child of f.children ?? []) said(child.data[PREDICATE.offeringDescription]);
+    if (!offerings) for (const child of f.children ?? []) said(child.data[PREDICATE.offeringDescription]);
+  }
+  if (offerings) {
+    // The projection's own (valid, new) descriptions in card order first, then what else the store holds for the agent.
+    const fresh = node.facets.flatMap((f) => (f.children ?? []).map((c) => c.data[PREDICATE.offeringDescription])).filter((d): d is string => typeof d === 'string');
+    for (const d of fresh) if (offerings.includes(d)) said(d);
+    said([...offerings].sort());
   }
   const body = lines.filter((l) => l !== node.name);
   if (!body.length) return null;
   return [node.name, ...body].filter(Boolean).join('\n');
 }
 
-/** Write one passage per named agent that describes itself. Returns how many were written. */
-export async function writeAgentPassages(ai: WorkersAi, index: VectorWriter, nodes: AgentNode[], observedAt = new Date().toISOString()): Promise<number> {
-  let n = 0;
+/** Whether every offering the agent's card lists was observed and written by this projection: its passage can then be
+ *  derived from the projection alone. Otherwise (an offering refused, the crawl unobserved) the passage needs what the
+ *  store kept for the rest (rule 2, audit R9-4). */
+export function offeringsComplete(node: AgentNode): boolean {
+  return node.facets.filter((f) => f.kind === 'offerings').every((f) => f.children !== undefined && !f.refusedChildren?.length);
+}
+
+/** Write one passage per named agent that describes itself. An agent whose offerings this projection did not observe
+ *  whole gets its offering descriptions from `stored` (the store, read after the write: the valid new ones and the
+ *  retained copies together); with no `stored`, or when it cannot be read, its passage is left as it is and reported in
+ *  `untouched` — never rewritten without the offerings it could not see. */
+export async function writeAgentPassages(ai: WorkersAi, index: VectorWriter, nodes: AgentNode[], observedAt = new Date().toISOString(), stored?: (node: AgentNode) => Promise<string[]>): Promise<{ written: number; untouched: Array<{ smartAgent: string; reason: string }> }> {
+  let written = 0;
+  const untouched: Array<{ smartAgent: string; reason: string }> = [];
   for (const node of nodes) {
-    const text = agentPassageText(node);
-    if (!text || !node.name) continue;
+    if (!node.name) continue;
+    let offerings: string[] | undefined;
+    if (!offeringsComplete(node)) {
+      if (!stored) { untouched.push({ smartAgent: node.smartAgent, reason: 'offerings not observed whole and no store to read the kept ones from' }); continue; }
+      try { offerings = await stored(node); }
+      catch (e) { untouched.push({ smartAgent: node.smartAgent, reason: `the kept offerings could not be read: ${String((e as Error)?.message ?? e).slice(0, 160)}` }); continue; }
+    }
+    const text = agentPassageText(node, offerings);
+    if (!text) continue;
     // One chunk per agent: a self-description is short, and a single id per agent means a re-projection replaces it.
     await writePassages(ai, index, { kind: 'agent', subject: node.smartAgent, title: node.name, text: text.slice(0, CHUNK_CHARS), observedAt });
-    n++;
+    written++;
   }
-  return n;
+  return { written, untouched };
 }

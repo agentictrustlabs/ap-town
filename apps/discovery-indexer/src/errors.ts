@@ -1,3 +1,4 @@
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError } from 'viem';
 import { activeRedactor } from '@ap-town/redact';
 // What a caller (the `/watch`, `/project`, `/shelf` responses) or a log line may be told about a failure. viem's
 // request errors carry the full request URL, and this Worker's RPC URLs carry its chain-gateway token, so an
@@ -34,4 +35,16 @@ export function redactUrl(raw: string | null | undefined, opts: { path?: boolean
   let u: URL;
   try { u = new URL(String(raw ?? '')); } catch { return '[unparseable url]'; }
   return opts.path === false ? `${u.protocol}//${u.host}` : `${u.protocol}//${u.host}${u.pathname}`;
+}
+
+/** A read that reverted, or found no contract to ask, is the chain's ANSWER; any other failure (transport, rate limit, a
+ *  block the RPC cannot serve) is an outage — no answer at all. */
+export function isChainAnswer(e: unknown): boolean {
+  return e instanceof BaseError && !!e.walk((x) => x instanceof ContractFunctionRevertedError || x instanceof ContractFunctionZeroDataError);
+}
+
+/** `read`, with a revert taken as the chain's answer `absent`. An outage is rethrown: "could not ask" is never "absent"
+ *  (ADR-0013), and the projection that needed the read is then incomplete and writes nothing (audit R9-3). */
+export async function answered<T>(read: Promise<T>, absent: T): Promise<T> {
+  try { return await read; } catch (e) { if (isChainAnswer(e)) return absent; throw e; }
 }
