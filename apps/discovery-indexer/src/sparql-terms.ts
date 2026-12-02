@@ -10,8 +10,10 @@
 const IRIREF = /^[A-Za-z][A-Za-z0-9+.-]*:[^\u0000- <>"{}|^`\\\u007f-\u009f]*$/;
 
 /** A validated `<iri>` term. Throws on anything outside the IRI grammar. */
+/** Above every IRI the indexer builds from a bounded card value (an offering's skillId is at most 4096 characters). */
+const IRI_MAX = 8192;
 export function iri(v: unknown): string {
-  if (typeof v !== 'string' || v.length === 0 || v.length > 2048 || !IRIREF.test(v)) {
+  if (typeof v !== 'string' || v.length === 0 || v.length > IRI_MAX || !IRIREF.test(v)) {
     throw new Error(`not a valid IRI: ${String(v).slice(0, 80).replace(/[^\x20-\x7e]/g, '?')}`);
   }
   return `<${v}>`;

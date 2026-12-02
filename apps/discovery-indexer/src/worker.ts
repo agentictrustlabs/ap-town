@@ -159,6 +159,7 @@ export async function watchTick(env: Env): Promise<TickResult> {
     const batch = [...freshTake, ...retryTake] as Address[]; // bound per-tick projection work
     const r = batch.length ? await idx.projectAgents(batch) : null;
     if (r?.nodes.length) await agentPassages(env, r.nodes);
+    for (const x of r?.refusedChildren ?? []) console.log('[watch] offering refused (past a bound; what is indexed is kept):', x.smartAgent, x.reason);
     const pending = queue.slice(freshTake.length);
     const owedNow = new Set(pending);
     const retryNext = uniq([...retry.slice(retryTake.length), ...(r?.failed ?? []).map((a) => a.toLowerCase())]).filter((a) => !owedNow.has(a));

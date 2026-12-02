@@ -355,7 +355,7 @@ export class DiscoveryIndexer {
    *  store incrementally, skipping the full TLD enumeration. Only agents that reverse-resolve to a name
    *  reach the public KB (ADR-0040 — junk/unnamed SAs are ignored). Custody tokens are INSERTED, not
    *  full-rebuilt, so one agent's projection never disturbs the rest. Idempotent (per-subject upsert). */
-  async projectAgents(sas: Address[]): Promise<{ projected: string[]; custodyTokens: number; nodes: AgentNode[]; failed: string[]; rejected: Array<{ smartAgent: string; error: string }> }> {
+  async projectAgents(sas: Address[]): Promise<{ projected: string[]; custodyTokens: number; nodes: AgentNode[]; failed: string[]; rejected: Array<{ smartAgent: string; error: string }>; refusedChildren: Array<{ smartAgent: string; reason: string }> }> {
     const latest = await this.client.getBlockNumber();
     await this.requirePinnedReads(latest);
     const block = Number(latest);
@@ -381,7 +381,7 @@ export class DiscoveryIndexer {
       failed.push(sa);
      }
     }
-    if (!nodes.length) return { projected: [], custodyTokens: 0, nodes: [], failed, rejected: [] };
+    if (!nodes.length) return { projected: [], custodyTokens: 0, nodes: [], failed, rejected: [], refusedChildren: [] };
     // Each agent carries its own custody tokens into its own write (fix-up 2): an agent the store does not write leaves
     // no tokens behind, and no custody write can fail after the agents it belongs to already stand.
     const custody = await this.scanCustodyBySa(latest, nodes.map((n) => n.smartAgent as Address));
@@ -390,7 +390,12 @@ export class DiscoveryIndexer {
     await this.store.flush();
     const { written, rejected, unwritten } = this.flushOutcome(nodes);
     // `nodes` is what the store HOLDS now — the caller indexes passages from it, so a refused agent is not in it.
-    return { projected: written.map((n) => n.name as string), custodyTokens: written.reduce((k, n) => k + (n.custodyTokens?.length ?? 0), 0), nodes: written, failed: [...failed, ...unwritten], rejected };
+    return { projected: written.map((n) => n.name as string), custodyTokens: written.reduce((k, n) => k + (n.custodyTokens?.length ?? 0), 0), nodes: written, failed: [...failed, ...unwritten], rejected, refusedChildren: this.refusedChildrenOf(written) };
+  }
+
+  /** Children a projection saw and refused to write (a card value past a bound), per agent — reported, never silent. */
+  private refusedChildrenOf(nodes: AgentNode[]): Array<{ smartAgent: string; reason: string }> {
+    return nodes.flatMap((n) => n.facets.flatMap((f) => (f.refusedChildren ?? []).map((r) => ({ smartAgent: n.smartAgent, reason: r.reason }))));
   }
 
   /** Which of `nodes` the last flush wrote, which it refused for good, and which it could not write (retry). */
@@ -405,7 +410,7 @@ export class DiscoveryIndexer {
 
   /** `custodyNotReplaced` set ⇒ the run is NOT a success: the agents it wrote stand, the custody graph is the one before
    *  it, and the next full run (or scripts/rebuild-custody.ts) completes the replacement (fix-up 5). */
-  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[]; custodyNotReplaced: string | null }> {
+  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[]; custodyNotReplaced: string | null; refusedChildren: Array<{ smartAgent: string; reason: string }> }> {
     const latest = await this.client.getBlockNumber();
     await this.requirePinnedReads(latest);
     const attestations = await this.prefetchAttestations(latest);
@@ -427,6 +432,6 @@ export class DiscoveryIndexer {
       : (this.store.custodyNotReplaced ?? null);
     if (notReplaced) console.warn(`[agent-indexer] ${notReplaced} — existing custody graph PRESERVED. Re-run (or scripts/rebuild-custody.ts) to complete it.`);
     const { written, rejected, unwritten } = this.flushOutcome(nodes);
-    return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten, custodyNotReplaced: notReplaced };
+    return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten, custodyNotReplaced: notReplaced, refusedChildren: this.refusedChildrenOf(nodes) };
   }
 }

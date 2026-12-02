@@ -349,9 +349,12 @@ interface CardOffering {
 interface OfferingsCard { ok?: boolean; agentId?: string; view?: string; observedAt?: number; offerings?: CardOffering[] }
 
 /** The card is attacker-authored JSON (P9-1/P9-4): a field is accepted only as the type the projection expects —
- *  a bounded string, a list of bounded strings, a finite number — and anything else is dropped, never coerced. */
-const CARD_TEXT_MAX = 2000;
-const CARD_LIST_MAX = 64;
+ *  a string, a list of strings, a finite number — and anything else is dropped, never coerced. The length bounds sit
+ *  far above what a public card carries; an offering past one is REFUSED whole and reported (its indexed node is kept),
+ *  never written truncated (fix-up 7). A skillId bound keeps the offering's IRI inside the IRI bound. */
+const CARD_TEXT_MAX = 16_384;
+const CARD_LIST_MAX = 256;
+const SKILL_ID_MAX = 4096;
 const CARD_BYTES_MAX = 512 * 1024;
 const CARD_OFFERINGS_MAX = 200;
 export const cardText = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 && v.length <= CARD_TEXT_MAX ? v : undefined);
@@ -360,6 +363,19 @@ export const cardTexts = (v: unknown): string[] | undefined => {
   const out = v.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= CARD_TEXT_MAX).slice(0, CARD_LIST_MAX);
   return out.length ? out : undefined;
 };
+/** Why one offering cannot be indexed as served (a text field or the capability list past its bound), or null. */
+function overBound(o: CardOffering): string | null {
+  for (const f of ['version', 'name', 'description', 'effect', 'exposure', 'family', 'status'] as const) {
+    const v = o[f] as unknown;
+    if (typeof v === 'string' && v.length > CARD_TEXT_MAX) return `${f} is ${v.length} characters, over ${CARD_TEXT_MAX}`;
+  }
+  const caps = o.requiredCapabilities as unknown;
+  if (Array.isArray(caps)) {
+    if (caps.length > CARD_LIST_MAX) return `requiredCapabilities has ${caps.length} entries, over ${CARD_LIST_MAX}`;
+    if (caps.some((c) => typeof c === 'string' && c.length > CARD_TEXT_MAX)) return `a requiredCapability is over ${CARD_TEXT_MAX} characters`;
+  }
+  return null;
+}
 export const cardInstant = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 4e12 ? Math.floor(v) : undefined);
 
 const CRAWL_TIMEOUT_MS = 5000;
@@ -422,10 +438,24 @@ const offerings: FacetProjector = {
       const list = card.offerings as CardOffering[];
       // Every entry must name its skill: an entry without a usable `skillId` cannot be indexed, and a list with one
       // dropped is a partial list — "unknown", never a replacement that deletes the children it would have kept.
-      if (!list.every((o) => cardText(o.skillId)?.trim())) return unknown(`crawl ${shown} → an offering has no usable skillId`);
+      if (!list.every((o) => typeof o.skillId === 'string' && o.skillId.trim())) return unknown(`crawl ${shown} → an offering has no usable skillId`);
+      // An offering whose skillId is past the bound cannot be named, so neither can the node it may already have: the
+      // whole list is unknown (every indexed offering kept), and the refusal is reported.
+      const unnamed = list.find((o) => (o.skillId as string).length > SKILL_ID_MAX);
+      if (unnamed) {
+        const reason = `an offering's skillId is ${(unnamed.skillId as string).length} characters, over ${SKILL_ID_MAX}`;
+        return { ...unknown(`crawl ${shown} → ${reason}; the indexed offerings are kept`), refusedChildren: [{ iri: null, reason }] };
+      }
       const observedAt = cardInstant(card.observedAt) ?? Math.floor(Date.now() / 1000);
       const cardDigest = await digestOf(text);
-      const children: ProjectedChildNode[] = list.map((o) => {
+      // An offering past a bound is refused alone: it is not written, its indexed node (if any) is kept, and it is
+      // reported; the agent and its other offerings are written.
+      const refusedChildren = list.flatMap((o) => {
+        const reason = overBound(o);
+        return reason ? [{ iri: offeringIri(chainId, sa, o.skillId as string), reason: `offering ${(o.skillId as string).slice(0, 80)}: ${reason}` }] : [];
+      });
+      const accepted = list.filter((o) => !overBound(o));
+      const children: ProjectedChildNode[] = accepted.map((o) => {
         const data: Record<string, string | number | string[]> = {
           [PREDICATE.skillId]: cardText(o.skillId)!,
           [PREDICATE.sourceEndpoint]: a2a,
@@ -454,7 +484,10 @@ const offerings: FacetProjector = {
       // offerings still clears the agent's stale ones (with no child in the array, the store has nothing
       // else to read the predicate off). Preserves the pre-existing behaviour now that the store tracks
       // freshness per link predicate rather than assuming hasOffering is the only one.
-      return { kind: 'offerings', present: true, shapeIri: SHAPE.Offering, conforms: true, data: { [PREDICATE.sourceEndpoint]: a2a, [PREDICATE.observedAt]: observedAt }, children, childLink: PREDICATE.hasOffering };
+      return {
+        kind: 'offerings', present: true, shapeIri: SHAPE.Offering, conforms: true, data: { [PREDICATE.sourceEndpoint]: a2a, [PREDICATE.observedAt]: observedAt }, children, childLink: PREDICATE.hasOffering,
+        ...(refusedChildren.length ? { refusedChildren, pending: `refused ${refusedChildren.length} offering(s): ${refusedChildren.map((r) => r.reason).join('; ')}` } : {}),
+      };
     } catch (e) {
       if (deadline.signal.aborted) return unknown(`crawl ${shown} → did not answer within ${CRAWL_TIMEOUT_MS} ms`);
       return unknown(`crawl ${shown} → ${String((e as Error)?.message ?? e).split(url).join(shown)}`);

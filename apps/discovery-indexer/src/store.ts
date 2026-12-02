@@ -45,6 +45,9 @@ export interface ProjectedFacet {
   childLink?: string;
   /** If not yet implemented: the on-chain source this projector will read. */
   pending?: string;
+  /** Children this read saw but refused to write (a value past a bound), with why. A named child (`iri`) keeps the node
+   *  the graph already holds for it; `iri: null` is a child that cannot be named, and the facet is then unknown. */
+  refusedChildren?: Array<{ iri: string | null; reason: string }>;
 }
 
 export interface AgentNode {
@@ -162,12 +165,13 @@ export { lit, iri, isIriRef };
 
 /** Every statement ONE agent projects, built only from the term constructors (iri/lit/num/term). Throws if any
  *  value is not expressible — the caller drops that agent alone. */
-function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; freshChildren: Array<[string, string]>; childNodes: Array<{ node: string; triples: string[] }> } {
+function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; freshChildren: Array<[string, string]>; childNodes: Array<{ node: string; triples: string[] }>; keptChildren: string[] } {
   if (!Number.isInteger(n.chainId)) throw new Error('chainId is not an integer');
   const sIri = agentIri(n.chainId, n.smartAgent);
   const s = iri(sIri);
   const freshChildren: Array<[string, string]> = [];
   const childNodes: Array<{ node: string; triples: string[] }> = [];
+  const keptChildren: string[] = [];
   const t = [`${s} a ${iri(CLASS.Agent)} .`, `${s} ${iri(PREDICATE.smartAgent)} ${lit(n.smartAgent)} .`];
   if (n.kindClass) t.push(`${s} a ${iri(n.kindClass)} .`); // agent-kind subclass, when declared on-chain
   if (n.derivedClass) t.push(`${s} a ${iri(n.derivedClass)} .`); // derived type (spec 346), when declared on-chain
@@ -188,6 +192,7 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
     // First-class child nodes: own subject, typed, linked from the agent. A defined `children` array (even empty)
     // marks a SUCCESSFUL read → that link predicate is refreshed; `undefined` is "unknown" and preserves (ADR-0013).
     if (Array.isArray(f.children)) {
+      for (const r of f.refusedChildren ?? []) if (r.iri) keptChildren.push(iri(r.iri));
       for (const c of f.children) freshChildren.push([c.linkPredicate, s]);
       if (f.childLink) freshChildren.push([f.childLink, s]);
       for (const c of f.children) {
@@ -204,7 +209,7 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
       }
     }
   }
-  return { subject: s, triples: t, freshChildren, childNodes };
+  return { subject: s, triples: t, freshChildren, childNodes, keptChildren };
 }
 
 /** The repository a GraphDB / RDF4J `…/statements` update URL belongs to, or null when the URL's PATH does not end in
@@ -291,10 +296,12 @@ export class SparqlGraphStore implements AboxStore {
           //     the indexer Worker cannot fetch a same-account host, so its crawl fails and MUST preserve the
           //     CLI-populated offerings). A relationship edge node is SHARED by both endpoints: each endpoint owns only
           //     its own `ofAgent` on it, so the other endpoint's `ofAgent` is never deleted here (fix-up 2).
+          //     A child the read refused (a value past a bound) keeps its node and link as indexed (fix-up 7).
+          const kept = built.keptChildren.length ? ` FILTER(?c NOT IN (${built.keptChildren.join(', ')}))` : '';
           for (const link of new Set(built.freshChildren.map(([l]) => l))) {
             const lp = iri(link);
-            stmts.push(`DELETE { ?c ?p ?o } WHERE { ${s} ${lp} ?c . ?c ?p ?o FILTER(?p != ${iri(PREDICATE.ofAgent)} || ?o = ${s}) ${fresh} ${childFresh('?c')} }`);
-            stmts.push(`DELETE { ${s} ${lp} ?c } WHERE { ${s} ${lp} ?c ${fresh} ${childFresh('?c')} }`);
+            stmts.push(`DELETE { ?c ?p ?o } WHERE { ${s} ${lp} ?c . ?c ?p ?o FILTER(?p != ${iri(PREDICATE.ofAgent)} || ?o = ${s})${kept} ${fresh} ${childFresh('?c')} }`);
+            stmts.push(`DELETE { ${s} ${lp} ?c } WHERE { ${s} ${lp} ?c${kept} ${fresh} ${childFresh('?c')} }`);
           }
           //     Each child this projection writes: its previous facts go first, whichever agent wrote them (every
           //     endpoint's `ofAgent` stays), so a shared node never holds two versions of one fact.
