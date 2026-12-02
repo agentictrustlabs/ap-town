@@ -23,15 +23,23 @@ const RPC_TIMEOUT_MS = 60_000;
 
 export const sha256Hex = async (text: string): Promise<string> => `0x${[...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 
+/** A URL as a refusal may name it: scheme, host and path — never userinfo, query string or fragment, where a credential
+ *  rides (fix-up 4). Every refusal built around an outbound fetch names its URL through this, the fetch error's own
+ *  copy of the URL included. A string that is not a URL is not echoed. */
+export function shownUrl(raw: string | null | undefined): string {
+  try { const u = new URL(String(raw ?? '')); return `${u.protocol}//${u.host}${u.pathname}`; } catch { return '[unparseable url]'; }
+}
+const errorText = (e: unknown, url: string): string => (e instanceof Error ? e.message : String(e)).split(url).join(shownUrl(url));
+
 /** The card at a URL, its digest, and its A2A 1.x JSON-RPC endpoint (null when it publishes none). */
 export async function fetchCard(cardUrl: string, fetchImpl: typeof fetch = fetch): Promise<{ ok: true; card: AgentCardV1 & { protocolVersion?: string }; digest: string; endpoint: string | null } | { ok: false; refused: string }> {
   // A URL a registry record named (audit P9-11): https only, no redirect followed, a deadline and a byte cap.
   let res: Response;
   let text: string;
-  try { ({ res, text } = await fetchTextBounded((u, i) => fetchImpl(u, i), cardUrl, { headers: { accept: 'application/json' } }, { maxBytes: OUTBOUND_CARD_MAX_BYTES })); } catch (e) { return { ok: false, refused: `the card at ${cardUrl} could not be read: ${e instanceof Error ? e.message : String(e)}` }; }
-  if (!res.ok) return { ok: false, refused: `the card at ${cardUrl} answered ${res.status}` };
+  try { ({ res, text } = await fetchTextBounded((u, i) => fetchImpl(u, i), cardUrl, { headers: { accept: 'application/json' } }, { maxBytes: OUTBOUND_CARD_MAX_BYTES })); } catch (e) { return { ok: false, refused: `the card at ${shownUrl(cardUrl)} could not be read: ${errorText(e, cardUrl)}` }; }
+  if (!res.ok) return { ok: false, refused: `the card at ${shownUrl(cardUrl)} answered ${res.status}` };
   let card: AgentCardV1 & { protocolVersion?: string };
-  try { card = JSON.parse(text); } catch { return { ok: false, refused: `the card at ${cardUrl} is not JSON` }; }
+  try { card = JSON.parse(text); } catch { return { ok: false, refused: `the card at ${shownUrl(cardUrl)} is not JSON` }; }
   const top = /^1\./.test(String(card.protocolVersion ?? ''));
   const hit = (card.supportedInterfaces ?? []).find((i) => i.protocolBinding === 'JSONRPC' && (/^1\./.test(String(i.protocolVersion ?? '')) || (i.protocolVersion === undefined && top)) && typeof i.url === 'string' && /^https:\/\//.test(i.url));
   return { ok: true, card, digest: await sha256Hex(text), endpoint: hit?.url ?? null };
@@ -66,12 +74,12 @@ async function rpc(id: GatewayIdentity, endpoint: string, raw: string, fetchImpl
   let text: string;
   // Spec 390 W2 — W3C Trace Context rides beside the signed caller assertion: correlation, never part of what is signed or admitted.
   // The endpoint is the card's word: the same bounded fetch as the card (P9-11), with the reply's byte cap.
-  try { ({ res, text } = await fetchTextBounded((u, i) => fetchImpl(u, i), endpoint, { method: 'POST', headers: { ...(await signedHeaders(id, endpoint, raw)), ...extra }, body: raw }, { maxBytes: OUTBOUND_REPLY_MAX_BYTES, timeoutMs: RPC_TIMEOUT_MS })); } catch (e) { return { ok: false, refused: `could not reach ${endpoint}: ${e instanceof Error ? e.message : String(e)}` }; }
+  try { ({ res, text } = await fetchTextBounded((u, i) => fetchImpl(u, i), endpoint, { method: 'POST', headers: { ...(await signedHeaders(id, endpoint, raw)), ...extra }, body: raw }, { maxBytes: OUTBOUND_REPLY_MAX_BYTES, timeoutMs: RPC_TIMEOUT_MS })); } catch (e) { return { ok: false, refused: `could not reach ${shownUrl(endpoint)}: ${errorText(e, endpoint)}` }; }
   const body = ((): unknown => { try { return JSON.parse(text); } catch { return null; } })() as { result?: { task?: TaskV1 }; error?: { code: number; message: string } } | null;
-  if (!body) return { ok: false, refused: `${endpoint} answered ${res.status} with no JSON-RPC body`, status: res.status };
-  if (body.error) return { ok: false, refused: `${endpoint} answered ${body.error.code}: ${body.error.message}`, status: res.status };
+  if (!body) return { ok: false, refused: `${shownUrl(endpoint)} answered ${res.status} with no JSON-RPC body`, status: res.status };
+  if (body.error) return { ok: false, refused: `${shownUrl(endpoint)} answered ${body.error.code}: ${body.error.message}`, status: res.status };
   const task = body.result?.task ?? (body.result as unknown as TaskV1 | undefined);
-  if (!task || typeof task !== 'object' || !('status' in task)) return { ok: false, refused: `${endpoint} answered without a task`, status: res.status };
+  if (!task || typeof task !== 'object' || !('status' in task)) return { ok: false, refused: `${shownUrl(endpoint)} answered without a task`, status: res.status };
   return { ok: true, task };
 }
 

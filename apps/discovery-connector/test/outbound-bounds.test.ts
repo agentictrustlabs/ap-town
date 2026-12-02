@@ -37,3 +37,18 @@ describe('the connector\'s outbound reads are bounded (audit P9-11, fix-up)', ()
     expect(r.ok).toBe(false);
   });
 });
+
+describe('a refusal names an outbound URL by host and path only (fix-up 4 sweep)', () => {
+  it('a card that cannot be read, or answers non-200: no userinfo or query string in the refusal', async () => {
+    const { fetchCard } = await import('../src/gateway/a2a-client.js');
+    const url = 'https://who:PASSsecret5@card.example/.well-known/agent-card.json?k=TOKENsecret6';
+    const thrown = await fetchCard(url, (async () => { throw new Error(`fetch ${url} failed`); }) as never);
+    const non200 = await fetchCard(url, (async () => new Response('no', { status: 404 })) as never);
+    for (const r of [thrown, non200]) {
+      expect(r.ok).toBe(false);
+      const refused = (r as { refused: string }).refused;
+      expect(refused).toContain('card.example/.well-known/agent-card.json');
+      expect(refused).not.toMatch(/PASSsecret5|TOKENsecret6/);
+    }
+  });
+});

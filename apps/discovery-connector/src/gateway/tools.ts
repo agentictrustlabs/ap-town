@@ -3,7 +3,7 @@
 import { findServices, type FindServicesResult } from '../catalog.js';
 import type { DiscoveryEnv } from '../ard-client.js';
 import { mintHandle, verifyHandle, type HandlePayloadV1 } from './handle.js';
-import { fetchCard, sendMessage, getTask, translateTask, sha256Hex, type GatewayIdentity } from './a2a-client.js';
+import { fetchCard, sendMessage, getTask, translateTask, sha256Hex, shownUrl, type GatewayIdentity } from './a2a-client.js';
 import { DISCOVERY_NOTE } from '../whitelabel.js';
 
 export interface GatewayEnv extends DiscoveryEnv {
@@ -121,7 +121,7 @@ export async function continueTask(env: GatewayEnv, args: { target?: string; tas
   if ('refused' in id) return { refused: id.refused, note: GATEWAY_NOTE };
   const c = await fetchCard(v.payload.cardUrl, fetchImpl);
   if (!c.ok) return { refused: c.refused, note: GATEWAY_NOTE };
-  if (c.endpoint !== v.payload.endpoint) return { refused: `the card at ${v.payload.cardUrl} now names ${c.endpoint ?? 'no'} A2A endpoint, not the one this handle pinned — discover again`, note: GATEWAY_NOTE };
+  if (c.endpoint !== v.payload.endpoint) return { refused: `the card at ${shownUrl(v.payload.cardUrl)} now names ${c.endpoint ? shownUrl(c.endpoint) : 'no'} A2A endpoint, not the one this handle pinned — discover again`, note: GATEWAY_NOTE };
   const tc = await traceFor(flowId, 'continue');
   const sent = await sendMessage(id, v.payload.endpoint, String(args.note ?? '').trim(), { taskId, fetch: fetchImpl, flowId, data: answer, traceparent: tc.traceparent, tracestate: tc.tracestate });
   const hop = { hop: 'gateway.continue', ms: Date.now() - t0, request: { endpoint: v.payload.endpoint, as: id.agent, taskId, fields: Object.keys(answer) } };
@@ -145,7 +145,7 @@ export async function invokeAgent(env: GatewayEnv, args: { target?: string; mess
   // The card is read AGAIN and must still name the endpoint the handle pinned — a changed card is said, not followed.
   const c = await fetchCard(v.payload.cardUrl, fetchImpl);
   if (!c.ok) return { refused: c.refused, note: GATEWAY_NOTE };
-  if (c.endpoint !== v.payload.endpoint) return { refused: `the card at ${v.payload.cardUrl} now names ${c.endpoint ?? 'no'} A2A endpoint, not the one this handle pinned — discover again`, note: GATEWAY_NOTE };
+  if (c.endpoint !== v.payload.endpoint) return { refused: `the card at ${shownUrl(v.payload.cardUrl)} now names ${c.endpoint ? shownUrl(c.endpoint) : 'no'} A2A endpoint, not the one this handle pinned — discover again`, note: GATEWAY_NOTE };
   const tCard = Date.now() - t0; const t1 = Date.now();
   const referral = { registry: v.payload.registry, ...(v.payload.receipt ? { receipt: v.payload.receipt } : {}) };
   const tc = await traceFor(flowId, 'invoke');
