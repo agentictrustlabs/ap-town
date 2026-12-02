@@ -24,3 +24,33 @@ pnpm --filter @ap-town/discovery-mcp deploy   # no public hostname (workers_dev 
 wrangler secret put GRAPHDB_USER ; wrangler secret put GRAPHDB_PASSWORD
 ```
 Reached by service binding only (audit P9-3): the registry (`demo-discovery-a2a*`) binds it as `MCP`; the workers.dev URL is retired.
+
+## Callers that must move (cutover, audit P9-3)
+This reader keeps **no public hostname**. Its two public reads — `POST /kb/query` (read-only SPARQL, the browser /
+admin surface) and `POST /kb/retrieve` (spec 413 passages) — are served by the **registry** as a read-only
+pass-through over its `MCP` service binding. The reader still runs the guard, the result cap and its own deadline
+on every such request; the registry forwards only `{query}` / `{query, topK, topics}`, bounds the body at 32 KiB,
+gives up after 16 s (504), and passes no other route (`/kb/construct`, `/lookup`, `/custody`'s raw form, anything
+mutating) through.
+
+| Town | Was (retired) | Now |
+| --- | --- | --- |
+| faithnet (34348) | `https://demo-discovery-mcp-faithnet.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://discovery-a2a.faithnet.io/kb/{query,retrieve}` (also `discovery-a2a.faithnet.town`) |
+| hopenet (34349) | — (no public reader) | `https://discovery-a2a.hopenet.town/kb/{query,retrieve}` |
+| Base Sepolia demo | `https://demo-discovery-mcp.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://demo-discovery-a2a.richardpedersen3.workers.dev/kb/{query,retrieve}` |
+
+The request and answer bodies are unchanged (the registry returns the reader's status and JSON as they are).
+
+Callers to repoint BEFORE this reader (or the indexer) deploys with `workers_dev = false`:
+
+1. ap-home `scripts/ask-truth.mts` (the `check:ask-truth` gate) — `KB` / `DISCOVERY_MCP_URL` → the faithnet row above.
+2. ap-home `scripts/fixture.mts` `publicKb.discovery`, read by `scripts/verify-kb-retrieve.mts` → the faithnet row.
+3. ap-demos `apps/demo-admin/src/lib/kb.ts` default `VITE_MCP_URL` → the Base Sepolia row (or faithnet).
+4. ap-home `apps/home/src/lib/reindex.ts` (browser `POST /project` to the indexer, unauthenticated) and
+   `scripts/set-service-facets.mts` — these are INDEXER mutations, not reads: the indexer requires
+   `Authorization: Bearer <INDEXER_TOKEN>` and has no public hostname either. Remove the browser call (the
+   one-minute watcher picks the change up) or move it behind a server route with a service binding and the bearer.
+
+Unaffected: ap-home's agent runtime (`DISCOVERY_MCP` service binding), this repo's registry, town-agent, naming,
+discovery-web and the connector.
+

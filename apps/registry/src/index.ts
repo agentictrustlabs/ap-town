@@ -787,11 +787,56 @@ app.get('/trust', async (c) => {
 // check_custody tool (exact-match over opaque, on-chain-reproducible membership tokens). Browser → A2A →
 // MCP → GraphDB. The credential is the viewer's own on-chain identifier (EOA / passkey digest); nothing is
 // stored, and the answer reveals nothing the chain doesn't.
+// The reader's status is passed through (fix-up 2): its 400 ("more than 500 agents", "not a credential") is a
+// refusal of THIS request, and a caller must be able to tell it from "custodies none" and from "reader down" (502).
 app.post('/custody', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { subjectAgents?: unknown; credential?: unknown };
-  const r = await mcpPost(c.env, '/custody', { subjectAgents: body.subjectAgents, credential: body.credential }).catch((e) => ({ ok: false, error: String(e) }));
-  return c.json(r);
+  const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subjectAgents: body.subjectAgents, credential: body.credential }) };
+  try {
+    const res = c.env.MCP ? await c.env.MCP.fetch('https://mcp/custody', init) : await fetch(`${mcpUrl(c.env)}/custody`, init);
+    const r = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!r) return c.json({ ok: false, error: 'the discovery reader answered something that is not JSON' }, 502);
+    return c.json(r, (res.status === 200 || res.status === 400 ? res.status : 502) as 200 | 400 | 502);
+  } catch { return c.json({ ok: false, error: 'the discovery reader is unavailable' }, 502); }
 });
+
+// ─── The public knowledge-base reads (fix-up 2) ─────────────────────────────────────────────────────────────────────
+// The reader (demo-discovery-mcp) has no public hostname (audit P9-3); its two public reads are passed through here so
+// browsers and gates that read the KB keep a route. The data is public by construction (ADR-0040). What runs here:
+// a READ-ONLY pass-through of exactly two routes, over the service binding only (never a URL), with a body bound and a
+// deadline. The SPARQL guard is the READER's (`decideKbQuery`: read forms only, no SERVICE, no named graph, no custody
+// vocabulary, LIMIT lowered to its cap, its own 15 s query deadline) and runs on every request that arrives this way —
+// one guard, in the one place every caller reaches, rather than a second copy here that could drift from it. Only the
+// fields a read takes are forwarded; the reader's status and answer come back as they are.
+/** Largest request body a pass-through reads. A KB query is text a person or a gate wrote; 32 KiB is generous. */
+const KB_BODY_MAX_BYTES = 32 * 1024;
+/** A little over the reader's own 15 s query deadline, so the reader's answer (or its refusal) arrives first. */
+const KB_DEADLINE_MS = 16_000;
+async function kbPassThrough(c: { env: Env; req: { header(n: string): string | undefined; text(): Promise<string> }; json: (b: unknown, s?: number) => Response }, path: '/kb/query' | '/kb/retrieve', pick: (b: Record<string, unknown>) => Record<string, unknown> | null): Promise<Response> {
+  if (!c.env.MCP) return c.json({ ok: false, error: 'no discovery reader is bound to this registry' }, 503);
+  const declared = Number(c.req.header('content-length') ?? '0');
+  if (declared > KB_BODY_MAX_BYTES) return c.json({ ok: false, error: `request body over ${KB_BODY_MAX_BYTES} bytes` }, 413);
+  const text = await c.req.text();
+  if (new TextEncoder().encode(text).length > KB_BODY_MAX_BYTES) return c.json({ ok: false, error: `request body over ${KB_BODY_MAX_BYTES} bytes` }, 413);
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return c.json({ ok: false, error: 'a JSON body is required' }, 400); }
+  const fwd = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? pick(parsed as Record<string, unknown>) : null;
+  if (!fwd) return c.json({ ok: false, error: 'query (a non-empty string) required' }, 400);
+  let res: Response;
+  try {
+    res = await c.env.MCP.fetch(`https://mcp${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fwd), signal: AbortSignal.timeout(KB_DEADLINE_MS) });
+  } catch (e) {
+    const timedOut = (e as Error)?.name === 'TimeoutError' || (e as Error)?.name === 'AbortError';
+    return c.json({ ok: false, error: timedOut ? 'the knowledge base did not answer in time' : 'the knowledge base is unavailable' }, timedOut ? 504 : 502);
+  }
+  return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });
+}
+const kbQueryText = (b: Record<string, unknown>) => (typeof b.query === 'string' && b.query.trim() ? b.query : null);
+app.post('/kb/query', (c) => kbPassThrough(c, '/kb/query', (b) => { const query = kbQueryText(b); return query ? { query } : null; }));
+app.post('/kb/retrieve', (c) => kbPassThrough(c, '/kb/retrieve', (b) => {
+  const query = kbQueryText(b);
+  return query ? { query, ...(b.topK !== undefined ? { topK: b.topK } : {}), ...(b.topics !== undefined ? { topics: b.topics } : {}) } : null;
+}));
 
 // ─── ARD (Agentic Resource Discovery v0.91) — spec 347 §8.5, docs/architecture/ard-acp-crosswalk.md ────────
 // The registry's public discovery envelope. `score` = relevance ONLY (the fit term); trust evidence is a separate
