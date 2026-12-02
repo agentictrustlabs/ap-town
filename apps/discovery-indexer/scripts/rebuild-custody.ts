@@ -14,12 +14,19 @@
  */
 import { createPublicClient, http, type Address } from 'viem';
 import { DiscoveryIndexer, type IndexerConfig } from '../src/indexer.js';
-import { SparqlGraphStore } from '../src/store.js';
+import { SparqlGraphStore, repositoryEndpoint } from '../src/store.js';
+import { publicError, redactUrl } from '../src/errors.js';
 
 const env = process.env;
+// Nothing this script prints carries a configured URL whole: the RPC URLs hold the chain gateway's token and GraphDB's
+// may hold credentials (fix-up 4). URLs are printed by origin, failures through `publicError`.
+const SECRET_URLS = [env.RPC_URL, env.LOGS_RPC_URL, env.GRAPHDB_URL];
+
+async function main(): Promise<void> {
 const statements = env.GRAPHDB_URL!;
 if (!statements) throw new Error('GRAPHDB_URL required');
-const queryUrl = statements.replace(/\/statements$/, '');
+const queryUrl = repositoryEndpoint(statements);
+if (!queryUrl) throw new Error('GRAPHDB_URL must be a …/statements URL');
 const auth = env.GRAPHDB_USER ? 'Basic ' + Buffer.from(`${env.GRAPHDB_USER}:${env.GRAPHDB_PASSWORD ?? ''}`).toString('base64') : undefined;
 
 const cfg: IndexerConfig = {
@@ -42,7 +49,7 @@ const res = await fetch(queryUrl, { method: 'POST', headers: { 'content-type': '
   body: 'PREFIX ap: <https://agenticprimitives.dev/ns/core#> SELECT DISTINCT ?sa WHERE { ?a ap:smartAgent ?sa }' });
 if (!res.ok) throw new Error(`KB query ${res.status}`);
 const sas = ((await res.json()) as { results: { bindings: { sa: { value: string } }[] } }).results.bindings.map((b) => b.sa.value as Address);
-console.log(`[rebuild-custody] ${sas.length} agents in the KB · rpc ${cfg.rpcUrl}`);
+console.log(`[rebuild-custody] ${sas.length} agents in the KB · rpc ${redactUrl(cfg.rpcUrl, { path: false })}`);
 
 const store = new SparqlGraphStore(statements, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD });
 const indexer = new DiscoveryIndexer(cfg, store);
@@ -61,3 +68,9 @@ if (!complete) console.warn('[rebuild-custody] ALLOW_PARTIAL=1 — writing an IN
 await store.setCustodyTokens(tokens);
 await store.flush();
 console.log('[rebuild-custody] custody graph replaced');
+}
+
+export const done = main().catch((e) => {
+  console.error('[rebuild-custody] failed:', publicError(e, SECRET_URLS));
+  process.exitCode = 1;
+});
