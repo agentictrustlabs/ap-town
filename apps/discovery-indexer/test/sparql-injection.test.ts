@@ -86,8 +86,9 @@ describe('a crawled card projects to exactly the intended triples (audit P9-1)',
       // four operations (2 child deletes, own-triple delete, insert) → exactly three `;` between them
       expect((syn.match(/;/g) ?? []).length, p).toBe(3);
       expect(syn, p).not.toMatch(/DROP|LOAD|CLEAR|SERVICE/i);
-      // one INSERT DATA block that closes once, at the end
-      expect((syn.match(/INSERT DATA/g) ?? []).length).toBe(1);
+      // one INSERT block (guarded by its freshness WHERE, fix-up 2) that closes once, at the end
+      expect((syn.match(/INSERT \{/g) ?? []).length).toBe(1);
+      expect((syn.match(/\bWHERE\b/g) ?? []).length).toBe(4);
       expect(syn.trimEnd().endsWith('}')).toBe(true);
       expect((syn.match(/\}/g) ?? []).length).toBe((syn.match(/\{/g) ?? []).length);
     }

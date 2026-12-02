@@ -1,0 +1,148 @@
+// Fix-up 2 — what the GRAPH holds after the store's per-agent writes, evaluated by a real (small) SPARQL engine over
+// the exact updates sent, not by reading the update text:
+//  · a relationship edge is one node shared by both endpoints; re-projecting one endpoint must not delete the
+//    other endpoint's `ofAgent` link on it;
+//  · an older projection (read at an earlier block) landing after a newer one must not overwrite it — two ticks can
+//    overlap and their writes arrive in either order (audit P9-4);
+//  · an agent's custody tokens are written in the SAME request as the agent, so an agent that is not written leaves
+//    no tokens, and no separate custody write can fail after the agents stand.
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SparqlGraphStore, type AgentNode, type ProjectedFacet } from '../src/store.js';
+import { PREDICATE, RELATIONSHIP_EDGE_CLASS, agentIri, relationshipEdgeIri } from '../src/ontology.js';
+import { CUSTODY_GRAPH, custodyMemberIri } from '../src/custody.js';
+import { MiniGraph, graphDbFetch } from './helpers/mini-sparql.js';
+
+const CHAIN = 34348;
+const A = '0x' + 'aa'.repeat(20);
+const B = '0x' + 'bb'.repeat(20);
+const EDGE = '0x' + '11'.repeat(32);
+const edgeIri = relationshipEdgeIri(CHAIN, EDGE);
+
+function relFacet(status: string): ProjectedFacet {
+  return {
+    kind: 'relationship', present: true, shapeIri: null, conforms: true,
+    data: { [PREDICATE.edgeCount]: 1 },
+    children: [{ iri: edgeIri, type: RELATIONSHIP_EDGE_CLASS, linkPredicate: PREDICATE.hasRelationship, data: { [PREDICATE.edgeId]: EDGE, [PREDICATE.edgeSubject]: A, [PREDICATE.edgeObject]: B, [PREDICATE.edgeStatus]: status } }],
+    childLink: PREDICATE.hasRelationship,
+  };
+}
+const node = (sa: string, block: number, facets: ProjectedFacet[], extra: Partial<AgentNode> = {}): AgentNode => ({
+  chainId: CHAIN, smartAgent: sa, name: `${sa.slice(2, 6)}.me`, node: '0x' + '00'.repeat(32), facets,
+  provenance: { source: 'test', block, indexedAt: 'now' }, ...extra,
+});
+
+async function write(graph: MiniGraph, nodes: AgentNode[], refuse?: (body: string) => number | null) {
+  const db = graphDbFetch(graph, refuse);
+  vi.stubGlobal('fetch', db.fetch);
+  const store = new SparqlGraphStore('https://graphdb.invalid/statements');
+  await store.upsert(nodes);
+  await store.flush();
+  vi.unstubAllGlobals();
+  return { store, bodies: db.bodies };
+}
+
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('shared relationship data survives either endpoint\'s re-projection (fix-up 2)', () => {
+  it('re-projecting one endpoint keeps the other endpoint\'s ofAgent on the shared edge node', async () => {
+    const g = new MiniGraph();
+    await write(g, [node(A, 10, [relFacet('active')])]);
+    await write(g, [node(B, 10, [relFacet('active')])]);
+    await write(g, [node(A, 11, [relFacet('active')])]); // A again (a reindex)
+    expect(new Set(g.objects(edgeIri, PREDICATE.ofAgent))).toEqual(new Set([agentIri(CHAIN, A), agentIri(CHAIN, B)]));
+    expect(g.objects(agentIri(CHAIN, B), PREDICATE.hasRelationship)).toEqual([edgeIri]);
+    expect(g.objects(edgeIri, PREDICATE.edgeStatus)).toEqual(['active']);
+  });
+});
+
+describe('an older projection never overwrites a newer one (audit P9-4, fix-up 2)', () => {
+  it('a write read at block 10 that lands after one read at block 12 changes nothing', async () => {
+    const g = new MiniGraph();
+    const profile = (v: string): ProjectedFacet => ({ kind: 'profile', present: true, shapeIri: null, conforms: true, data: { 'https://x.example/description': v } });
+    await write(g, [node(A, 12, [profile('new')])]);
+    await write(g, [node(A, 10, [profile('old')])]);
+    expect(g.objects(agentIri(CHAIN, A), 'https://x.example/description')).toEqual(['new']);
+    expect(g.objects(agentIri(CHAIN, A), PREDICATE.blockNumber)).toEqual(['12']);
+  });
+
+  it('a stale write does not clear the children the newer one wrote', async () => {
+    const g = new MiniGraph();
+    await write(g, [node(A, 12, [relFacet('active')])]);
+    await write(g, [node(A, 10, [{ ...relFacet('active'), children: [] }])]);
+    expect(g.objects(agentIri(CHAIN, A), PREDICATE.hasRelationship)).toEqual([edgeIri]);
+  });
+
+  it('a write at the same or a later block replaces the agent', async () => {
+    const g = new MiniGraph();
+    const profile = (v: string): ProjectedFacet => ({ kind: 'profile', present: true, shapeIri: null, conforms: true, data: { 'https://x.example/description': v } });
+    await write(g, [node(A, 10, [profile('one')])]);
+    await write(g, [node(A, 10, [profile('two')])]);
+    await write(g, [node(A, 11, [profile('three')])]);
+    expect(g.objects(agentIri(CHAIN, A), 'https://x.example/description')).toEqual(['three']);
+  });
+});
+
+describe('an agent\'s custody tokens are written with the agent, or not at all (fix-up 2)', () => {
+  const tA = '0x' + 'a1'.repeat(32), tB = '0x' + 'b1'.repeat(32);
+  it('an agent whose write fails leaves no tokens; the written agent\'s tokens are in its own request', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const g = new MiniGraph();
+    const { store, bodies } = await write(g, [node(A, 10, [], { custodyTokens: [tA] }), node(B, 10, [], { custodyTokens: [tB] })], (body) => (body.includes(B) ? 503 : null));
+    const members = g.triples(CUSTODY_GRAPH).map(([s]) => s);
+    expect(members).toEqual([custodyMemberIri(tA as `0x${string}`)]);
+    expect(store.unwritten.map((u) => u.smartAgent)).toEqual([B]);
+    expect(bodies).toHaveLength(2); // one request per agent — no separate custody write after them
+    expect(bodies.find((b) => b.includes(A))).toContain(tA);
+  });
+});
+
+describe('the targeted projection (fix-up 2)', () => {
+  const cfg = {
+    rpcUrl: 'https://rpc.invalid', logsRpcUrl: 'https://logs.invalid', chainId: CHAIN,
+    nameRegistry: '0x' + '01'.repeat(20), resolver: '0x' + '02'.repeat(20), nameResolver: '0x' + '03'.repeat(20),
+    registry: null, profileResolver: '0x' + '04'.repeat(20), relationship: '0x' + '05'.repeat(20), attestationRegistry: '0x' + '06'.repeat(20),
+    discoveryRegistryId: 'urn:x', tlds: [], maxDepth: 0, concurrency: 1, attestLookback: 0, attestChunk: 1999, custodyWindow: 0,
+  };
+  const OWNER = (sa: string) => '0x' + sa.slice(2, 4).repeat(19) + 'ee';
+  async function indexer(reads: Array<{ functionName: string; blockNumber?: bigint }>) {
+    const { DiscoveryIndexer } = await import('../src/indexer.js');
+    const { SparqlGraphStore: Store } = await import('../src/store.js');
+    const idx = new DiscoveryIndexer(cfg as never, new Store('https://graphdb.invalid/statements'));
+    const client = {
+      getBlockNumber: async () => 100n,
+      getCode: async () => '0x6001',
+      getLogs: async (a: { address: string; event: { name: string } }) => (a.event.name === 'CustodianAdded' ? [{ args: { owner: OWNER(a.address) } }] : []),
+      readContract: async (a: { functionName: string; args: string[]; blockNumber?: bigint }) => {
+        reads.push({ functionName: a.functionName, blockNumber: a.blockNumber });
+        if (a.functionName === 'reverseResolveString') return `${String(a.args[0]).slice(2, 6)}.me`;
+        throw new Error('not on this fake chain');
+      },
+    };
+    Object.assign(idx as object, { client, logsClient: client });
+    return idx;
+  }
+
+  it('an agent whose write fails leaves none of its custody tokens; its neighbour\'s land with it', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { custodyToken } = await import('../src/custody.js');
+    const g = new MiniGraph();
+    const db = graphDbFetch(g, (body) => (body.includes(B.slice(2)) ? 503 : null));
+    vi.stubGlobal('fetch', db.fetch);
+    const r = await (await indexer([])).projectAgents([A, B] as never);
+    expect(r.failed).toEqual([B]);
+    const members = g.triples(CUSTODY_GRAPH).map(([s]) => s);
+    expect(members).toEqual([custodyMemberIri(custodyToken(OWNER(A), A))]);
+    expect(r.custodyTokens).toBe(1);
+    expect(db.bodies).toHaveLength(2); // A's request and B's refused one — no third, separate custody write
+  });
+
+  it('every chain read of one projection is made at the block its stamp names', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', graphDbFetch(new MiniGraph()).fetch);
+    const reads: Array<{ functionName: string; blockNumber?: bigint }> = [];
+    const r = await (await indexer(reads)).projectAgents([A] as never);
+    expect(r.nodes[0]?.provenance.block).toBe(100);
+    expect(reads.length).toBeGreaterThan(3);
+    expect(reads.filter((x) => x.blockNumber !== 100n)).toEqual([]);
+  });
+});

@@ -58,7 +58,11 @@ export interface AgentNode {
    *  decoded from the SA-keyed on-chain `atl:agentType` — null when undeclared. Never inferred from the suffix. */
   derivedClass?: string | null;
   facets: ProjectedFacet[];
+  /** `block` is the block every chain read of this projection was made at; a write never replaces an agent indexed
+   *  from a LATER block (see `SparqlGraphStore.flush`). */
   provenance: { source: string; block: number; indexedAt: string };
+  /** This agent's custody-membership tokens (ADR-0040), written in the same request as the agent (targeted path). */
+  custodyTokens?: string[];
 }
 
 export interface AboxStore {
@@ -116,7 +120,12 @@ export class JsonLdFileStore implements AboxStore {
   private nodes = new Map<string, AgentNode>();
   private custody: string[] = [];
   constructor(private path: string) {}
-  async upsert(nodes: AgentNode[]) { for (const n of nodes) this.nodes.set(n.smartAgent.toLowerCase(), n); }
+  async upsert(nodes: AgentNode[]) {
+    for (const n of nodes) {
+      this.nodes.set(n.smartAgent.toLowerCase(), n);
+      if (n.custodyTokens?.length) this.custody = [...new Set([...this.custody, ...n.custodyTokens])];
+    }
+  }
   async setCustodyTokens(tokens: string[]) { this.custody = tokens; }
   async addCustodyTokens(tokens: string[]) { this.custody = [...new Set([...this.custody, ...tokens])]; }
   async flush() {
@@ -224,22 +233,33 @@ export class SparqlGraphStore implements AboxStore {
         let stmts: string[];
         try {
           const built = buildNodeTriples(n);
+          const s = built.subject;
+          // Every statement of this agent's request runs only if the graph does not already hold this agent from a
+          // LATER block (audit P9-4, fix-up 2): two watcher ticks can overlap and an older projection can land last.
+          // The request is one GraphDB transaction, and the only statement that removes the block stamp is (b), which
+          // runs only when the stamp passed — so the request applies whole or not at all. An equal block is the same
+          // chain state (reads are pinned to it), so either write is right.
+          const fresh = `FILTER NOT EXISTS { ${s} ${iri(PREDICATE.blockNumber)} ?seen FILTER(?seen > ${num(n.provenance.block)}) }`;
           stmts = [];
           // (a) Per child-link predicate whose read SUCCEEDED for this agent: clear its OLD child nodes (reachable via
           //     the link, while it still exists) + the links; both re-inserted below. A failed read (children
           //     undefined) keeps the agent's existing children (a failed read is "unknown", not "zero" — ADR-0013;
           //     the indexer Worker cannot fetch a same-account host, so its crawl fails and MUST preserve the
-          //     CLI-populated offerings). A relationship edge is shared by both endpoints; the counterpart re-link is
-          //     re-INSERTed by that agent's own projection.
+          //     CLI-populated offerings). A relationship edge node is SHARED by both endpoints: each endpoint owns only
+          //     its own `ofAgent` on it, so the other endpoint's `ofAgent` is never deleted here (fix-up 2).
           for (const link of new Set(built.freshChildren.map(([l]) => l))) {
             const lp = iri(link);
-            stmts.push(`DELETE { ?c ?p ?o } WHERE { ${built.subject} ${lp} ?c . ?c ?p ?o }`);
-            stmts.push(`DELETE { ${built.subject} ${lp} ?c } WHERE { ${built.subject} ${lp} ?c }`);
+            stmts.push(`DELETE { ?c ?p ?o } WHERE { ${s} ${lp} ?c . ?c ?p ?o FILTER(?p != ${iri(PREDICATE.ofAgent)} || ?o = ${s}) ${fresh} }`);
+            stmts.push(`DELETE { ${s} ${lp} ?c } WHERE { ${s} ${lp} ?c ${fresh} }`);
           }
           // (b) Idempotent reset of the agent's OWN triples — PRESERVING every child link so a failed/absent read never
           //     orphans previously-indexed children (fresh ones were already cleared in (a)).
-          stmts.push(`DELETE { ${built.subject} ?p ?o } WHERE { ${built.subject} ?p ?o FILTER(${keepLinks}) }`);
-          stmts.push(`INSERT DATA {\n${built.triples.join('\n')}\n}`);
+          stmts.push(`DELETE { ${s} ?p ?o } WHERE { ${s} ?p ?o FILTER(${keepLinks}) ${fresh} }`);
+          // (c) The agent, and its custody tokens in the same request: an agent that is not written leaves no tokens,
+          //     and there is no later custody write that can fail after the agents stand (fix-up 2).
+          const custody = (n.custodyTokens ?? []).map((t) => `${iri(custodyMemberIri(t as `0x${string}`))} a ${iri(CUSTODY_MEMBER_CLASS)} .`);
+          const graphPart = custody.length ? `\nGRAPH ${iri(CUSTODY_GRAPH)} {\n${custody.join('\n')}\n}` : '';
+          stmts.push(`INSERT {\n${built.triples.join('\n')}${graphPart}\n} WHERE { ${fresh} }`);
         } catch (e) {
           const error = String((e as Error)?.message ?? e).slice(0, 200);
           this.rejected.push({ smartAgent: sa, error });
