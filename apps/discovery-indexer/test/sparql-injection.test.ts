@@ -150,6 +150,10 @@ describe('an incomplete offerings list never deletes indexed offerings (audit P9
     ['an entry with no skillId', { agentId: SA, offerings: [{ skillId: 'a' }, { name: 'nameless' }] }],
     ['an entry whose skillId is not a string', { agentId: SA, offerings: [{ skillId: 'a' }, { skillId: 42 }] }],
     ['an entry whose skillId is empty', { agentId: SA, offerings: [{ skillId: '' }] }],
+    // fix-up 3 — a card that says its own read failed is not an empty list; a skillId of blanks names no skill
+    ['a card reporting ok:false with an empty list', { ok: false, agentId: SA, offerings: [] }],
+    ['a card reporting ok:false with a list', { ok: false, agentId: SA, offerings: [{ skillId: 'a' }] }],
+    ['an entry whose skillId is only whitespace', { agentId: SA, offerings: [{ skillId: 'a' }, { skillId: ' \t\n ' }] }],
   ])('%s is unknown: the store keeps the agent\'s children', async (_label, card) => {
     const facet = await offeringsFacetFor(card);
     expect(facet.present).toBe(false);

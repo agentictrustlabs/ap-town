@@ -404,13 +404,16 @@ const offerings: FacetProjector = {
       // A successful crawl REPLACES the agent's indexed offerings, so only a complete, well-formed list counts as one:
       // no `offerings` array, an entry that is not an object, or more entries than are indexed is "unknown" — the
       // store then keeps what it holds rather than deleting children on a partial read (ADR-0013).
+      // A card that reports its own read FAILED (`ok: false`) is an observation that did not happen — unknown, never
+      // "zero offerings", whatever list it carries (fix-up 3).
+      if (card.ok !== undefined && card.ok !== true) return unknown(`crawl ${url} → the card reports its read failed`);
       if (!Array.isArray(card.offerings)) return unknown(`crawl ${url} → card has no offerings list`);
       if (card.offerings.length > CARD_OFFERINGS_MAX) return unknown(`crawl ${url} → ${card.offerings.length} offerings, over the ${CARD_OFFERINGS_MAX} indexed`);
       if (!card.offerings.every((o) => typeof o === 'object' && o !== null && !Array.isArray(o))) return unknown(`crawl ${url} → an offering is not an object`);
       const list = card.offerings as CardOffering[];
       // Every entry must name its skill: an entry without a usable `skillId` cannot be indexed, and a list with one
       // dropped is a partial list — "unknown", never a replacement that deletes the children it would have kept.
-      if (!list.every((o) => cardText(o.skillId))) return unknown(`crawl ${url} → an offering has no usable skillId`);
+      if (!list.every((o) => cardText(o.skillId)?.trim())) return unknown(`crawl ${url} → an offering has no usable skillId`);
       const observedAt = cardInstant(card.observedAt) ?? Math.floor(Date.now() / 1000);
       const cardDigest = await digestOf(text);
       const children: ProjectedChildNode[] = list.map((o) => {
