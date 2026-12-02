@@ -9,10 +9,17 @@
  * Writes three KV rows through wrangler (CACHE binding of apps/inference): client:<sha256(key)>, entitlement:<sa>, clients:principals.
  * The vault record (`inference.client:<sa>`) is W6's steward write; until then KV is the serving copy and this script's
  * output (addresses + hash, never the key) is the ledger — keep it in operations/inference-clients.faithchain.json.
+ *
+ * THE ONE DELIBERATE CREDENTIAL PRINT (audit fix-up 5): the newly generated app key is printed ONCE, to the operator
+ * who just registered it, because it is stored nowhere else (only its sha256 is). It is not configuration, so the
+ * redaction rule below does not remove it; every configured secret still is.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
+import { redactScript } from '@ap-town/redact';
+// Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
+redactScript();
 
 const args = process.argv.slice(2);
 const flag = (name: string, dflt?: string): string | undefined => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
