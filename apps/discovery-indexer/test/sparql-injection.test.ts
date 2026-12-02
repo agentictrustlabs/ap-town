@@ -31,7 +31,11 @@ function syntaxOf(body: string): string {
 
 async function flushed(nodes: AgentNode[]): Promise<{ body: string; store: SparqlGraphStore }> {
   let body = '';
-  vi.stubGlobal('fetch', async (_u: unknown, init?: RequestInit) => { body = String(init?.body); return new Response('ok'); });
+  vi.stubGlobal('fetch', async (_u: unknown, init?: RequestInit) => {
+    // The store's read-back after a write (fix-up 3) is a query; the update is what is inspected here.
+    if (new Headers(init?.headers).get('content-type')?.startsWith('application/sparql-query')) return Response.json({ boolean: true });
+    body = String(init?.body); return new Response('ok');
+  });
   const store = new SparqlGraphStore('https://stub.invalid/statements', { user: 'u', password: 'p' });
   await store.upsert(nodes);
   await store.flush();

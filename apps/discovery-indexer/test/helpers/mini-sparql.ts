@@ -26,6 +26,13 @@ export class MiniGraph {
   triples(graph = ''): Array<[string, string, string]> { return [...this.g(graph).values()].map(([s, p, o]) => [s.value, p.value, o.value]); }
   objects(s: string, p: string, graph = ''): string[] { return this.triples(graph).filter(([a, b]) => a === s && b === p).map(([, , o]) => o); }
 
+  /** Evaluate an ASK query (the store's read-back after a guarded write). */
+  ask(text: string): boolean {
+    const parsed = new Parser().parse(text);
+    if (parsed.queryType !== 'ASK') throw new Error('mini-sparql: only ASK queries are supported');
+    return this.group(parsed.where ?? [], [{}], '').length > 0;
+  }
+
   update(text: string): void {
     const parsed = new Parser().parse(text);
     if (parsed.type !== 'update') throw new Error('not an update');
@@ -122,16 +129,24 @@ function unify(pat: any, val: Term, b: Binding): boolean {
 function num(t: Term): number | null { return t.termType === 'Literal' && t.datatype && NUMERIC.has(t.datatype.value) ? Number(t.value) : null; }
 function truthy(v: Term | boolean | undefined): boolean { return typeof v === 'boolean' ? v : !!v; }
 
-/** Stub `fetch` as a GraphDB endpoint over `graph`. `refuse(body)` may answer a status instead of applying. */
+/** Stub `fetch` as a GraphDB endpoint over `graph`. `refuse(body)` may answer a status instead of applying. Updates
+ *  (`application/sparql-update`) are recorded in `bodies` and applied; queries (`application/sparql-query`) are
+ *  recorded in `queries` and answered as SPARQL JSON results. */
 export function graphDbFetch(graph: MiniGraph, refuse: (body: string) => number | null = () => null) {
   const bodies: string[] = [];
+  const queries: string[] = [];
   const f = async (_u: unknown, init?: RequestInit): Promise<Response> => {
     const body = String(init?.body ?? '');
+    const type = new Headers(init?.headers).get('content-type') ?? '';
+    if (type.startsWith('application/sparql-query')) {
+      queries.push(body);
+      return Response.json({ head: {}, boolean: graph.ask(body) });
+    }
     bodies.push(body);
     const status = refuse(body);
     if (status) return new Response('refused', { status });
     graph.update(body);
     return new Response(null, { status: 204 });
   };
-  return { fetch: f, bodies };
+  return { fetch: f, bodies, queries };
 }

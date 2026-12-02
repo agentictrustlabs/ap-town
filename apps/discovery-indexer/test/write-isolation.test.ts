@@ -18,6 +18,7 @@ describe('the write boundary isolates one agent (audit P9-4, fix-up)', () => {
     const written: string[] = [];
     vi.stubGlobal('fetch', async (_u: unknown, init?: RequestInit) => {
       const body = String(init?.body);
+      if (new Headers(init?.headers).get('content-type')?.startsWith('application/sparql-query')) return Response.json({ boolean: true });
       if (body.includes(B)) return new Response('MALFORMED QUERY', { status: 400 });
       if (body.includes(C)) return new Response('busy', { status: 503 });
       written.push(body);

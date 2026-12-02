@@ -370,7 +370,9 @@ export class DiscoveryIndexer {
   private flushOutcome(nodes: AgentNode[]): { written: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[] } {
     const rejected = [...(this.store.rejected ?? [])];
     const unwritten = (this.store.unwritten ?? []).map((u) => u.smartAgent);
-    const out = new Set([...rejected.map((r) => r.smartAgent), ...unwritten]);
+    // A superseded agent's write changed nothing: it is not written (nothing derived from it is published) and not owed.
+    const superseded = (this.store.superseded ?? []).map((u) => u.smartAgent);
+    const out = new Set([...rejected.map((r) => r.smartAgent), ...unwritten, ...superseded]);
     return { written: nodes.filter((n) => !out.has(n.smartAgent)), rejected, unwritten };
   }
 

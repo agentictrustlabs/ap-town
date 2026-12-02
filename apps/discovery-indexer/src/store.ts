@@ -78,6 +78,9 @@ export interface AboxStore {
    *  A store that writes everything or throws leaves both absent. */
   readonly rejected?: ReadonlyArray<{ smartAgent: string; error: string }>;
   readonly unwritten?: ReadonlyArray<{ smartAgent: string; error: string }>;
+  /** After `flush`: agents whose write applied nothing because the graph holds them from a LATER block. Not written
+   *  and not owed — a newer projection stands, and it is the one whose results are published. */
+  readonly superseded?: ReadonlyArray<{ smartAgent: string; error: string }>;
 }
 
 const FACET_PRED: Record<string, string> = {
@@ -205,7 +208,13 @@ export class SparqlGraphStore implements AboxStore {
   rejected: Array<{ smartAgent: string; error: string }> = [];
   /** Agents the last flush could not write for a reason that may pass (transport, 5xx, auth) — the caller retries. */
   unwritten: Array<{ smartAgent: string; error: string }> = [];
-  constructor(private endpoint: string, private auth: SparqlAuth = {}) {}
+  /** Agents the last flush found already held from a later block: the guarded update changed nothing (see `flush`). */
+  superseded: Array<{ smartAgent: string; error: string }> = [];
+  /** Where the read-back after each agent's write is asked. GraphDB / RDF4J: the repository, beside `…/statements`. */
+  private queryEndpoint: string | null;
+  constructor(private endpoint: string, private auth: SparqlAuth = {}, queryEndpoint?: string) {
+    this.queryEndpoint = queryEndpoint ?? (/\/statements\/?$/.test(endpoint) ? endpoint.replace(/\/statements\/?$/, '') : null);
+  }
   async upsert(nodes: AgentNode[]) { this.pending.push(...nodes); }
   async setCustodyTokens(tokens: string[]) { this.custody = tokens; }
   async addCustodyTokens(tokens: string[]) { this.custodyInsert.push(...tokens); }
@@ -221,6 +230,7 @@ export class SparqlGraphStore implements AboxStore {
   async flush() {
     this.rejected = [];
     this.unwritten = [];
+    this.superseded = [];
     if (this.pending.length) {
       // ONE agent per update request (audit P9-4, isolated at the write boundary): building an agent's statements
       // can throw (a value that cannot be a SPARQL term) and GraphDB can refuse an agent's update; either drops THAT
@@ -269,7 +279,18 @@ export class SparqlGraphStore implements AboxStore {
         let res: Response;
         try { res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: stmts.join(';\n') }); }
         catch (e) { this.unwritten.push({ smartAgent: sa, error: String((e as Error)?.message ?? e).slice(0, 200) }); continue; }
-        if (res.ok) continue;
+        if (res.ok) {
+          // A guarded update that matched nothing answers 2xx like one that applied (audit P9-4, fix-up 3), so whether
+          // THIS projection is what the graph holds is read back: the agent's stamp must be this projection's block.
+          // A later stamp means the update changed nothing (or was overtaken) — the agent is neither written nor owed,
+          // and nothing derived from this projection (passages, counts) may be published. A read-back that cannot be
+          // made leaves the outcome unknown, which is retried like any write that may not have landed.
+          let current: boolean;
+          try { current = await this.holdsBlock(n); }
+          catch (e) { this.unwritten.push({ smartAgent: sa, error: `write not confirmed: ${String((e as Error)?.message ?? e).slice(0, 160)}` }); continue; }
+          if (!current) this.superseded.push({ smartAgent: sa, error: `the graph holds this agent from a block after ${n.provenance.block}` });
+          continue;
+        }
         const error = `SPARQL update failed: ${res.status} ${(await res.text().catch(() => '')).slice(0, 200)}`;
         (res.status === 400 ? this.rejected : this.unwritten).push({ smartAgent: sa, error });
         console.log('[store] one agent not written, batch continues:', sa.slice(0, 64), error);
@@ -296,6 +317,16 @@ export class SparqlGraphStore implements AboxStore {
     if (!res.ok) throw new Error(`SPARQL update failed: ${res.status} ${await res.text().catch(() => '')}`);
     this.custody = null;
     this.custodyInsert = [];
+  }
+  /** Does the graph hold `n` stamped with the block of this projection (its own write, or an equal-block one)? */
+  private async holdsBlock(n: AgentNode): Promise<boolean> {
+    if (!this.queryEndpoint) throw new Error('no query endpoint is configured to confirm the write');
+    const q = `ASK { ${iri(agentIri(n.chainId, n.smartAgent))} ${iri(PREDICATE.blockNumber)} ${num(n.provenance.block)} }`;
+    const res = await fetch(this.queryEndpoint, { method: 'POST', headers: { ...this.headers(), 'content-type': 'application/sparql-query', accept: 'application/sparql-results+json' }, body: q });
+    if (!res.ok) throw new Error(`SPARQL query failed: ${res.status}`);
+    const body = (await res.json().catch(() => null)) as { boolean?: unknown } | null;
+    if (typeof body?.boolean !== 'boolean') throw new Error('SPARQL ASK answered no boolean');
+    return body.boolean;
   }
   /** Spec 413 — one raw SPARQL 1.1 update (the shelf projector's graph writes), with the store's own credentials. */
   async update(stmt: string): Promise<void> {

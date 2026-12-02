@@ -72,6 +72,16 @@ describe('an older projection never overwrites a newer one (audit P9-4, fix-up 2
     expect(g.objects(agentIri(CHAIN, A), PREDICATE.hasRelationship)).toEqual([edgeIri]);
   });
 
+  it('a stale write that changed nothing is not counted as written (audit P9-4, fix-up 3)', async () => {
+    const g = new MiniGraph();
+    const profile = (v: string): ProjectedFacet => ({ kind: 'profile', present: true, shapeIri: null, conforms: true, data: { 'https://x.example/description': v } });
+    await write(g, [node(A, 12, [profile('new')])]);
+    const { store } = await write(g, [node(A, 10, [profile('old')]), node(B, 10, [profile('b')])]);
+    expect(store.superseded.map((u) => u.smartAgent)).toEqual([A]);
+    expect(store.unwritten).toEqual([]);
+    expect(store.rejected).toEqual([]);
+  });
+
   it('a write at the same or a later block replaces the agent', async () => {
     const g = new MiniGraph();
     const profile = (v: string): ProjectedFacet => ({ kind: 'profile', present: true, shapeIri: null, conforms: true, data: { 'https://x.example/description': v } });
@@ -134,6 +144,19 @@ describe('the targeted projection (fix-up 2)', () => {
     expect(members).toEqual([custodyMemberIri(custodyToken(OWNER(A), A))]);
     expect(r.custodyTokens).toBe(1);
     expect(db.bodies).toHaveLength(2); // A's request and B's refused one — no third, separate custody write
+  });
+
+  it('a projection the graph already holds from a later block is not written, not owed, and publishes no passage (audit P9-4, fix-up 3)', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const g = new MiniGraph();
+    // The graph holds A from block 200 (a newer tick); this projection reads at head 100.
+    g.update(`INSERT DATA { <${agentIri(CHAIN, A)}> <${PREDICATE.blockNumber}> 200 . <${agentIri(CHAIN, A)}> <${PREDICATE.name}> "newer" }`);
+    vi.stubGlobal('fetch', graphDbFetch(g).fetch);
+    const r = await (await indexer([])).projectAgents([A, B] as never);
+    expect(r.nodes.map((n) => n.smartAgent)).toEqual([B]); // the caller publishes passages from `nodes` only
+    expect(r.projected).toHaveLength(1);
+    expect(r.failed).toEqual([]); // nothing to retry: a newer projection stands
+    expect(g.objects(agentIri(CHAIN, A), PREDICATE.name)).toEqual(['newer']);
   });
 
   it('every chain read of one projection is made at the block its stamp names', async () => {
