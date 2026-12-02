@@ -28,8 +28,10 @@ const SECRET_URLS = [env.RPC_URL, env.LOGS_RPC_URL, env.GRAPHDB_URL];
 async function main(): Promise<void> {
 const statements = env.GRAPHDB_URL!;
 if (!statements) throw new Error('GRAPHDB_URL required');
-const queryUrl = repositoryEndpoint(statements);
-if (!queryUrl) throw new Error('GRAPHDB_URL must be a …/statements URL');
+// The KB is listed (and the custody replacement read back) at GRAPHDB_QUERY_URL; unset, at the repository beside a
+// `…/statements` update URL, as this script always has.
+const queryUrl = env.GRAPHDB_QUERY_URL || repositoryEndpoint(statements);
+if (!queryUrl) throw new Error('GRAPHDB_QUERY_URL required when GRAPHDB_URL is not a …/statements URL');
 const auth = env.GRAPHDB_USER ? 'Basic ' + Buffer.from(`${env.GRAPHDB_USER}:${env.GRAPHDB_PASSWORD ?? ''}`).toString('base64') : undefined;
 
 const cfg: IndexerConfig = {
@@ -54,7 +56,7 @@ if (!res.ok) throw new Error(`KB query ${res.status}`);
 const sas = ((await res.json()) as { results: { bindings: { sa: { value: string } }[] } }).results.bindings.map((b) => b.sa.value as Address);
 console.log(`[rebuild-custody] ${sas.length} agents in the KB · rpc ${redactUrl(cfg.rpcUrl, { path: false })}`);
 
-const store = new SparqlGraphStore(statements, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD });
+const store = new SparqlGraphStore(statements, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD }, queryUrl);
 const indexer = new DiscoveryIndexer(cfg, store);
 const latest = await createPublicClient({ transport: http(cfg.rpcUrl) }).getBlockNumber();
 const t0 = Date.now();

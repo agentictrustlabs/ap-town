@@ -17,6 +17,8 @@ const A = '0x' + 'aa'.repeat(20);
 const B = '0x' + 'bb'.repeat(20);
 const EDGE = '0x' + '11'.repeat(32);
 const edgeIri = relationshipEdgeIri(CHAIN, EDGE);
+/** The configured read-back endpoint (GRAPHDB_QUERY_URL). */
+const QUERY = 'https://graphdb.invalid/repositories/kb';
 
 function relFacet(status: string): ProjectedFacet {
   return {
@@ -34,7 +36,7 @@ const node = (sa: string, block: number, facets: ProjectedFacet[], extra: Partia
 async function write(graph: MiniGraph, nodes: AgentNode[], refuse?: (body: string) => number | null) {
   const db = graphDbFetch(graph, refuse);
   vi.stubGlobal('fetch', db.fetch);
-  const store = new SparqlGraphStore('https://graphdb.invalid/statements');
+  const store = new SparqlGraphStore('https://graphdb.invalid/statements', {}, QUERY);
   await store.upsert(nodes);
   await store.flush();
   vi.unstubAllGlobals();
@@ -137,7 +139,7 @@ describe('the targeted projection (fix-up 2)', () => {
   async function indexer(reads: Array<{ functionName: string; blockNumber?: bigint }>) {
     const { DiscoveryIndexer } = await import('../src/indexer.js');
     const { SparqlGraphStore: Store } = await import('../src/store.js');
-    const idx = new DiscoveryIndexer(cfg as never, new Store('https://graphdb.invalid/statements'));
+    const idx = new DiscoveryIndexer(cfg as never, new Store('https://graphdb.invalid/statements', {}, QUERY));
     const client = {
       getBlockNumber: async () => 100n,
       getCode: async () => '0x6001',
@@ -200,7 +202,7 @@ describe('the full custody replacement never runs past a failed agent write (aud
   async function fullRun(g: MiniGraph, refuse?: (body: string) => number | null) {
     const db = graphDbFetch(g, refuse);
     vi.stubGlobal('fetch', db.fetch);
-    const store = new SparqlGraphStore('https://graphdb.invalid/statements');
+    const store = new SparqlGraphStore('https://graphdb.invalid/statements', {}, QUERY);
     await store.upsert([node(A, 10, []), node(B, 10, [])]);
     await store.setCustodyTokens([tA, tB], 10);
     await store.flush();
@@ -246,7 +248,7 @@ describe('the custody replacement agrees with the agent state the graph holds (a
   async function fullRun(g: MiniGraph, refuse?: (body: string) => number | null) {
     const db = graphDbFetch(g, refuse);
     vi.stubGlobal('fetch', db.fetch);
-    const store = new SparqlGraphStore('https://graphdb.invalid/statements');
+    const store = new SparqlGraphStore('https://graphdb.invalid/statements', {}, QUERY);
     await store.upsert([node(A, 10, []), node(B, 10, [])]);
     await store.setCustodyTokens([tA, tB], 10);
     await store.flush();
@@ -303,7 +305,7 @@ describe('the custody replacement agrees with the agent state the graph holds (a
     const { DiscoveryIndexer } = await import('../src/indexer.js');
     const g = seeded();
     vi.stubGlobal('fetch', graphDbFetch(g, (body) => (body.includes('DELETE { GRAPH') ? 503 : null)).fetch);
-    const idx = new DiscoveryIndexer({ rpcUrl: 'https://rpc.invalid', logsRpcUrl: 'https://logs.invalid', chainId: CHAIN, tlds: [], attestLookback: 0, attestChunk: 1999, custodyWindow: 0, attestationRegistry: '0x' + '06'.repeat(20) } as never, new SparqlGraphStore('https://graphdb.invalid/statements'));
+    const idx = new DiscoveryIndexer({ rpcUrl: 'https://rpc.invalid', logsRpcUrl: 'https://logs.invalid', chainId: CHAIN, tlds: [], attestLookback: 0, attestChunk: 1999, custodyWindow: 0, attestationRegistry: '0x' + '06'.repeat(20) } as never, new SparqlGraphStore('https://graphdb.invalid/statements', {}, QUERY));
     const client = { getBlockNumber: async () => 100n, getLogs: async () => [], readContract: async () => { throw new Error('no chain'); } };
     Object.assign(idx as object, { client, logsClient: client });
     const r = await idx.run();
@@ -319,25 +321,39 @@ describe('the custody replacement agrees with the agent state the graph holds (a
   });
 });
 
-describe('the write read-back finds the repository under any statements URL (fix-up 4)', () => {
-  it('a 204 write to a /statements URL with a query string is confirmed, not retried forever', async () => {
+describe('the configured update URL is used as given; the read-back endpoint is configured, never derived (fix-up 6)', () => {
+  // Regression closed: the store derived its read-back endpoint from a `…/statements`-shaped update URL, so a working
+  // custom update endpoint (`/update`) had its successful writes reported unwritten and the custody replacement skipped.
+  it('a custom /update endpoint with no query URL: a 204 is a written agent and the custody graph is replaced', async () => {
     const g = new MiniGraph();
     const db = graphDbFetch(g);
     const urls: string[] = [];
     vi.stubGlobal('fetch', async (u: unknown, init?: RequestInit) => { urls.push(String(u)); return db.fetch(u, init); });
-    const store = new SparqlGraphStore('https://graphdb.invalid/repositories/kb/statements?infer=false');
+    const store = new SparqlGraphStore('https://sparql.example/ds/update?x=/statements');
+    await store.upsert([node(A, 10, [])]);
+    await store.setCustodyTokens(['0x' + '0c'.repeat(32)], 10);
+    await store.flush();
+    expect(store.unwritten).toEqual([]);
+    expect(store.rejected).toEqual([]);
+    expect(store.custodyNotReplaced).toBeNull();
+    expect(new Set(urls)).toEqual(new Set(['https://sparql.example/ds/update?x=/statements']));
+    expect(g.objects(agentIri(CHAIN, A), PREDICATE.blockNumber).map(String)).toEqual(['10']);
+  });
+  it('with GRAPHDB_QUERY_URL configured, the read-back is asked there exactly, and the update URL is untouched', async () => {
+    const g = new MiniGraph();
+    const db = graphDbFetch(g);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (u: unknown, init?: RequestInit) => { urls.push(String(u)); return db.fetch(u, init); });
+    const store = new SparqlGraphStore('https://sparql.example/ds/update', {}, 'https://sparql.example/ds/query?infer=false');
     await store.upsert([node(A, 10, [])]);
     await store.flush();
     expect(store.unwritten).toEqual([]);
     expect(store.superseded).toEqual([]);
-    expect(urls).toEqual([
-      'https://graphdb.invalid/repositories/kb/statements?infer=false',
-      'https://graphdb.invalid/repositories/kb?infer=false',
-    ]);
+    expect(urls).toEqual(['https://sparql.example/ds/update', 'https://sparql.example/ds/query?infer=false']);
   });
-  it('a URL whose path is not …/statements still has no read-back endpoint (the write stays unconfirmed)', async () => {
-    vi.stubGlobal('fetch', graphDbFetch(new MiniGraph()).fetch);
-    const store = new SparqlGraphStore('https://graphdb.invalid/update?x=/statements');
+  it('a 5xx from a custom update endpoint is still unwritten (the HTTP result decides)', async () => {
+    vi.stubGlobal('fetch', graphDbFetch(new MiniGraph(), () => 503).fetch);
+    const store = new SparqlGraphStore('https://sparql.example/ds/update');
     await store.upsert([node(A, 10, [])]);
     await store.flush();
     expect(store.unwritten.map((u) => u.smartAgent)).toEqual([A]);

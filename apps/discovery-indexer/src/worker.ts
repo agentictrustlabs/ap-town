@@ -25,6 +25,8 @@ interface Env {
    *  Unset ⇒ those routes refuse every caller (fail closed). The cron and the queue do not come through HTTP. */
   INDEXER_TOKEN?: string;
   GRAPHDB_URL: string;
+  /** Where the store reads back each write (the repository's SPARQL query endpoint). Unset: the HTTP result decides. */
+  GRAPHDB_QUERY_URL?: string;
   GRAPHDB_USER?: string;
   GRAPHDB_PASSWORD?: string;
   RPC_URL?: string;
@@ -118,7 +120,7 @@ function readWatchState(raw: string | null | undefined, legacyRetry: string | nu
 }
 const uniq = (xs: string[]): string[] => [...new Set(xs)];
 
-const store = (env: Env) => new SparqlGraphStore(env.GRAPHDB_URL, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD });
+const store = (env: Env) => new SparqlGraphStore(env.GRAPHDB_URL, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD }, env.GRAPHDB_QUERY_URL);
 
 type TickResult =
   | { ok: true; from: string; to: string; affected: number; projected: string[]; pending: number; retry: number; paused?: 'retry-full' }

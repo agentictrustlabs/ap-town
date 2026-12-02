@@ -206,8 +206,9 @@ function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; f
   return { subject: s, triples: t, freshChildren, childNodes };
 }
 
-/** The repository a GraphDB / RDF4J `…/statements` update URL belongs to (where a query is asked), or null when the
- *  URL's PATH does not end in `/statements`. Parsed as a URL: a query string or fragment is kept, never matched. */
+/** The repository a GraphDB / RDF4J `…/statements` update URL belongs to, or null when the URL's PATH does not end in
+ *  `/statements`. A convenience for an operator script that lists the KB; the store itself derives nothing — its
+ *  read-back endpoint is configured (`GRAPHDB_QUERY_URL`) or absent. */
 export function repositoryEndpoint(statementsUrl: string): string | null {
   let u: URL;
   try { u = new URL(statementsUrl); } catch { return null; }
@@ -230,7 +231,9 @@ export class SparqlGraphStore implements AboxStore {
   unwritten: Array<{ smartAgent: string; error: string }> = [];
   /** Agents the last flush found already held from a later block: the guarded update changed nothing (see `flush`). */
   superseded: Array<{ smartAgent: string; error: string }> = [];
-  /** Where the read-back after each agent's write is asked. GraphDB / RDF4J: the repository, beside `…/statements`. */
+  /** Where the read-back after each agent's write is asked: CONFIGURED (`GRAPHDB_QUERY_URL`), never derived from the
+   *  update URL. Absent, a write is judged by its HTTP result alone (a guarded write overtaken by a later block is then
+   *  not detected, which is how the store behaved before the guard was read back). */
   private queryEndpoint: string | null;
   /** After `flush`: why a requested full custody replacement was NOT made or not confirmed — an agent of the same flush
    *  was not written or is held from a later block, the graph holds state from a block after the tokens', or the
@@ -239,7 +242,7 @@ export class SparqlGraphStore implements AboxStore {
    *  with this set as a success. */
   custodyNotReplaced: string | null = null;
   constructor(private endpoint: string, private auth: SparqlAuth = {}, queryEndpoint?: string) {
-    this.queryEndpoint = queryEndpoint ?? repositoryEndpoint(endpoint);
+    this.queryEndpoint = queryEndpoint?.trim() ? queryEndpoint.trim() : null;
   }
   async upsert(nodes: AgentNode[]) { this.pending.push(...nodes); }
   async setCustodyTokens(tokens: string[], atBlock: bigint | number) { this.custody = tokens; this.custodyBlock = BigInt(atBlock); }
@@ -320,7 +323,9 @@ export class SparqlGraphStore implements AboxStore {
           // THIS projection is what the graph holds is read back: the agent's stamp must be this projection's block.
           // A later stamp means the update changed nothing (or was overtaken) — the agent is neither written nor owed,
           // and nothing derived from this projection (passages, counts) may be published. A read-back that cannot be
-          // made leaves the outcome unknown, which is retried like any write that may not have landed.
+          // made leaves the outcome unknown, which is retried like any write that may not have landed. With no query
+          // endpoint configured the 2xx is the outcome.
+          if (!this.queryEndpoint) continue;
           let current: boolean;
           try { current = await this.holdsBlock(n); }
           catch (e) { this.unwritten.push({ smartAgent: sa, error: `write not confirmed: ${String((e as Error)?.message ?? e).slice(0, 160)}` }); continue; }
@@ -380,7 +385,7 @@ export class SparqlGraphStore implements AboxStore {
     catch (e) { return `custody graph not replaced: the replacement request failed (${String((e as Error)?.message ?? e).slice(0, 160)})`; }
     if (!res.ok) return `custody graph not replaced: the replacement request failed: ${res.status} ${(await res.text().catch(() => '')).slice(0, 160)}`;
     // A guarded update that matched nothing answers 2xx like one that applied: whether it applied is read back.
-    if (!this.queryEndpoint) return 'custody graph replacement not confirmed: no query endpoint is configured';
+    if (!this.queryEndpoint) return null; // no read-back configured: the 2xx is the outcome
     let later: boolean;
     try {
       const ask = await fetch(this.queryEndpoint, { method: 'POST', headers: { ...this.headers(), 'content-type': 'application/sparql-query', accept: 'application/sparql-results+json' }, body: `ASK { ${newer} }` });
@@ -406,7 +411,7 @@ export class SparqlGraphStore implements AboxStore {
     const res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: stmt });
     if (!res.ok) throw new Error(`SPARQL update failed: ${res.status} ${await res.text().catch(() => '')}`);
   }
-  describe() { return `SPARQL/GraphDB → ${redactUrl(this.endpoint)}${this.auth.user || this.auth.token || this.auth.gdbToken ? ' (authed)' : ' (no auth)'}`; }
+  describe() { return `SPARQL/GraphDB → ${redactUrl(this.endpoint)}${this.auth.user || this.auth.token || this.auth.gdbToken ? ' (authed)' : ' (no auth)'}${this.queryEndpoint ? '' : ' (no read-back: GRAPHDB_QUERY_URL unset)'}`; }
 }
 
 export function storeFromEnv(): AboxStore {
@@ -417,7 +422,7 @@ export function storeFromEnv(): AboxStore {
       gdbToken: process.env.GRAPHDB_GDB_TOKEN,
       user: process.env.GRAPHDB_USER,
       password: process.env.GRAPHDB_PASSWORD,
-    });
+    }, process.env.GRAPHDB_QUERY_URL);
   }
   return new JsonLdFileStore(process.env.ABOX_OUT ?? 'abox-out/discovery-graph.jsonld');
 }
