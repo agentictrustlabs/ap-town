@@ -11,11 +11,15 @@
 // WHAT THIS IS NOT: it is not an authorization decision. The knowledge base holds only public,
 // on-chain-derivable facts (ADR-0040) — a query here decides what is SHOWN, never what may be seen, and
 // nothing in this file may ever be cited as the reason something was disclosed (spec 357 §4).
-import { Parser } from 'sparqljs';
+import { Generator, Parser } from 'sparqljs';
+
+/** The most solutions any caller-written SELECT / CONSTRUCT / DESCRIBE may return (audit P9-8): enforced here
+ *  on the parsed query, so a caller's own `LIMIT 1000000000` is lowered to it rather than honoured. */
+export const KB_RESULT_CAP = 2000;
 
 export type KbQueryForm = 'SELECT' | 'ASK' | 'CONSTRUCT' | 'DESCRIBE';
 
-export interface KbQueryOk { ok: true; form: KbQueryForm; hasLimit: boolean }
+export interface KbQueryOk { ok: true; form: KbQueryForm; hasLimit: boolean; /** The query to RUN: the caller's, with its LIMIT set to at most `KB_RESULT_CAP` (absent ⇒ the cap). */ bounded: string }
 export interface KbQueryRefused { ok: false; refusal: string }
 export type KbQueryDecision = KbQueryOk | KbQueryRefused;
 
@@ -101,5 +105,12 @@ export function decideKbQuery(query: string, allow: readonly KbQueryForm[]): KbQ
     return { ok: false, refusal: 'FROM / FROM NAMED are not allowed here' };
   }
 
-  return { ok: true, form, hasLimit: typeof parsed.limit === 'number' };
+  const hasLimit = typeof parsed.limit === 'number';
+  let bounded = q;
+  if (form !== 'ASK') {
+    const limit = typeof parsed.limit === 'number' ? parsed.limit : undefined;
+    parsed.limit = limit === undefined ? KB_RESULT_CAP : Math.min(limit, KB_RESULT_CAP);
+    bounded = new Generator().stringify(parsed as never);
+  }
+  return { ok: true, form, hasLimit, bounded };
 }

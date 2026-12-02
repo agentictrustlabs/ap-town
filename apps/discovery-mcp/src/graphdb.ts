@@ -85,6 +85,7 @@ export async function sparqlSelect(env: Env, query: string, opts: { dataset?: re
     method: 'POST',
     headers: { 'content-type': 'application/sparql-query', accept: 'application/sparql-results+json', ...authHeader(env) },
     body: PREFIXES + query,
+    signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`GraphDB ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
   const json = (await res.json()) as { results?: { bindings?: Binding[] } };
@@ -119,7 +120,7 @@ async function askGraphDb(env: Env, query: string, accept: string): Promise<Resp
 export async function runKbQuery(env: Env, query: string): Promise<KbResult> {
   const decision = decideKbQuery(query, ['SELECT', 'ASK', 'CONSTRUCT', 'DESCRIBE']);
   if (!decision.ok) throw new Error(decision.refusal);
-  const capped = decision.form === 'SELECT' && !decision.hasLimit ? `${query.trim()}\nLIMIT ${RESULT_CAP}` : query.trim();
+  const capped = decision.bounded; // LIMIT enforced on the parsed query for every non-ASK form, whatever the caller wrote
   const res = await askGraphDb(env, capped, 'application/sparql-results+json');
   const json = (await res.json()) as { head?: { vars?: string[] }; results?: { bindings?: Binding[] }; boolean?: boolean };
   if (typeof json.boolean === 'boolean') return { vars: ['result'], rows: [{ result: String(json.boolean) }] };
@@ -200,10 +201,9 @@ function frameNode(node: unknown): unknown {
 export async function runKbConstruct(env: Env, query: string): Promise<KbGraphResult> {
   const decision = decideKbQuery(query, ['CONSTRUCT']);
   if (!decision.ok) throw new Error(decision.refusal);
-  const q = query.trim();
   // A CONSTRUCT's LIMIT bounds the SOLUTIONS its template is applied to, which is the thing that can run
-  // away here. Unbounded, one careless triple pattern returns the graph.
-  const capped = decision.hasLimit ? q : `${q}\nLIMIT ${RESULT_CAP}`;
+  // away here: the guard sets it to at most the cap whatever the caller wrote.
+  const capped = decision.bounded;
   const res = await askGraphDb(env, capped, 'application/ld+json');
   const expanded = await res.json();
   // Framed to the published context — the same shape every time (spec 357 W4). The graph is under
@@ -250,7 +250,10 @@ export async function checkCustody(env: Env, smartAgents: string[], credential: 
   return out;
 }
 
-const esc = (s: string) => s.replace(/["\\]/g, '\\$&');
+/** The body of a double-quoted SPARQL string literal: backslash, quote, and every control character (a raw
+ *  line break would otherwise end the short literal) are escaped. Every user/model text goes through this. */
+// eslint-disable-next-line no-control-regex
+export const esc = (s: string) => s.replace(/[\u0000-\u001f\u007f"\\]/g, (c) => c === '"' || c === '\\' ? `\\${c}` : c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 // NEW-DISC-3: an IRI interpolated into `<...>` in a SPARQL query must be validated, not just trusted for
 // starting with 'http'. The SPARQL IRIREF production forbids <>"{}|^`\ and 0x00-0x20 (controls + space)
@@ -365,8 +368,10 @@ export async function searchAgentsPage(env: Env, q: string, limit = 25): Promise
  *  that exist in the KB — an absent SA means "not in the KB", which the caller can distinguish from a
  *  failed read (this throws on transport failure rather than returning a short list). */
 const LOOKUP_CHUNK = 100;
+/** Most addresses one call may ask about (P9-8): the rest are ignored, never queried. */
+const LOOKUP_MAX = 500;
 export async function lookupAgents(env: Env, smartAgents: string[]): Promise<AgentResult[]> {
-  const wanted = [...new Set(smartAgents.map((s) => s.trim().toLowerCase()).filter((s) => /^0x[0-9a-f]{40}$/.test(s)))];
+  const wanted = [...new Set(smartAgents.slice(0, LOOKUP_MAX).map((s) => s.trim().toLowerCase()).filter((s) => /^0x[0-9a-f]{40}$/.test(s)))];
   if (!wanted.length) return [];
   const out: AgentResult[] = [];
   for (let i = 0; i < wanted.length; i += LOOKUP_CHUNK) {

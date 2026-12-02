@@ -28,9 +28,9 @@ app.post('/kb/query', async (c) => {
 // HAVE DATA, with the T-box's own labels and comments, plus worked question→query examples.
 //
 // Read-only and public, like everything else here: it describes a world-readable graph (ADR-0040). Custody
-// vocabulary is excluded — see `kb-schema.ts`. `?fresh=1` skips the isolate cache.
+// vocabulary is excluded — see `kb-schema.ts`. the isolate cache is not bypassable by a caller (P9-8).
 app.get('/kb/schema', async (c) => {
-  try { return c.json({ ok: true, ...(await kbSchema(c.env, { fresh: c.req.query('fresh') === '1' })) }); }
+  try { return c.json({ ok: true, ...(await kbSchema(c.env, { fresh: false })) }); }
   catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
 });
 
@@ -144,7 +144,7 @@ app.get('/trust', async (c) => {
 // the on-chain identifier the viewer presents for THEMSELVES; we never store the request.
 app.post('/custody', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { subjectAgents?: unknown; credential?: unknown };
-  const sas = Array.isArray(body.subjectAgents) ? body.subjectAgents.filter((x): x is string => typeof x === 'string') : [];
+  const sas = Array.isArray(body.subjectAgents) ? body.subjectAgents.filter((x): x is string => typeof x === 'string').slice(0, 500) : [];
   const credential = typeof body.credential === 'string' ? body.credential : '';
   if (!credential || !sas.length) return c.json({ ok: false, error: 'subjectAgents[] and credential required' }, 400);
   try { return c.json({ ok: true, results: await checkCustody(c.env, sas, credential) }); }

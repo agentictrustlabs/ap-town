@@ -102,3 +102,24 @@ describe('JSON-LD framing (357 W4)', () => {
     expect(Object.keys(framed)).toContain('http://example.org/foo#bar');
   });
 });
+
+describe('result cap is enforced by the Worker, not the caller (audit P9-8)', () => {
+  const bounded = (q: string, allow: string[] = ['SELECT', 'CONSTRUCT', 'DESCRIBE']) => {
+    const d = decideKbQuery(q, allow as never);
+    if (!d.ok) throw new Error(d.refusal);
+    return d.bounded;
+  };
+  it('lowers a caller LIMIT above the cap and adds one when absent', () => {
+    expect(bounded('SELECT ?s WHERE { ?s ?p ?o } LIMIT 1000000000')).toMatch(/LIMIT 2000/);
+    expect(bounded('SELECT ?s WHERE { ?s ?p ?o }')).toMatch(/LIMIT 2000/);
+    expect(bounded('CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o } LIMIT 99999')).toMatch(/LIMIT 2000/);
+    expect(bounded('DESCRIBE ?s WHERE { ?s ?p ?o }')).toMatch(/LIMIT 2000/);
+  });
+  it('keeps a smaller LIMIT', () => {
+    expect(bounded('SELECT ?s WHERE { ?s ?p ?o } LIMIT 7')).toMatch(/LIMIT 7\b/);
+  });
+  it('still refuses SERVICE and updates after bounding', () => {
+    expect(decideKbQuery('SELECT * WHERE { SERVICE <http://x/> { ?s ?p ?o } }', ['SELECT'] as never)).toMatchObject({ ok: false });
+    expect(decideKbQuery('SELECT * WHERE { ?s ?p ?o } ; DROP ALL', ['SELECT'] as never)).toMatchObject({ ok: false });
+  });
+});
