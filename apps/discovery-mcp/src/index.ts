@@ -33,9 +33,10 @@ app.post('/kb/query', async (c) => {
 // HAVE DATA, with the T-box's own labels and comments, plus worked question→query examples.
 //
 // Read-only and public, like everything else here: it describes a world-readable graph (ADR-0040). Custody
-// vocabulary is excluded — see `kb-schema.ts`. the isolate cache is not bypassable by a caller (P9-8).
+// vocabulary is excluded — see `kb-schema.ts`. `?fresh=1` rebuilds a schema older than a minute, never more often per
+// isolate (P9-8); the answer states its bound (`maxAgeSeconds`).
 app.get('/kb/schema', async (c) => {
-  try { return c.json({ ok: true, ...(await kbSchema(c.env, { fresh: false })) }); }
+  try { return c.json({ ok: true, ...(await kbSchema(c.env, { fresh: c.req.query('fresh') === '1' })) }); }
   catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
 });
 

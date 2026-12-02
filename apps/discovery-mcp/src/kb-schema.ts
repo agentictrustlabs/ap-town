@@ -87,10 +87,24 @@ async function describe(env: Env, iris: string[]): Promise<Map<string, { label?:
 /** One isolate-local cache. The schema changes when the indexer runs, not per request, and rebuilding it
  *  costs four round trips to GraphDB — which a per-question generation loop would otherwise pay every time. */
 let cached: { at: number; value: KbSchema } | null = null;
+let building: Promise<KbSchema> | null = null;
 const TTL_MS = 10 * 60 * 1000;
+/** A caller's refresh (`fresh: true`) rebuilds a schema older than this, and is answered from the cache otherwise: at
+ *  most one rebuild a minute per isolate however often it is asked (audit P9-8), and a completed indexing change is
+ *  reflected within a minute (fix-up 7). */
+export const REFRESH_MIN_MS = 60 * 1000;
 
-export async function kbSchema(env: Env, opts: { fresh?: boolean } = {}): Promise<KbSchema> {
-  if (!opts.fresh && cached && Date.now() - cached.at < TTL_MS) return cached.value;
+/** The schema, with `maxAgeSeconds`: the most this answer may lag the store (60 on a refresh, 600 otherwise). */
+export async function kbSchema(env: Env, opts: { fresh?: boolean } = {}): Promise<KbSchema & { maxAgeSeconds: number }> {
+  const maxAge = opts.fresh ? REFRESH_MIN_MS : TTL_MS;
+  const stamp = (v: KbSchema) => ({ ...v, maxAgeSeconds: maxAge / 1000 });
+  if (cached && Date.now() - cached.at < maxAge) return stamp(cached.value);
+  // Concurrent callers share one rebuild.
+  building ??= build(env).finally(() => { building = null; });
+  return stamp(await building);
+}
+
+async function build(env: Env): Promise<KbSchema> {
 
   const [classRows, propRows] = await Promise.all([
     sparqlSelect(env, `
