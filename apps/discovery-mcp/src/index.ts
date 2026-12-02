@@ -13,7 +13,11 @@ import { searchAgents, searchAgentsPage, lookupAgents, getAgent, getOfferings, g
 const app = new Hono<{ Bindings: Env }>();
 app.use('*', cors());
 
-app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-mcp', kb: c.env.GRAPHDB_QUERY_URL }));
+// The configured KB URL is named by host and path only: never its userinfo or query string (fix-up 4).
+app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-mcp', kb: shownUrl(c.env.GRAPHDB_QUERY_URL) }));
+function shownUrl(raw: string | undefined): string | null {
+  try { const u = new URL(String(raw ?? '')); return `${u.protocol}//${u.host}${u.pathname}`; } catch { return null; }
+}
 
 // Read-only SPARQL passthrough for the admin KB browser (T-box / C-box / A-box navigation). The KB is
 // world-readable (ADR-0040); update verbs are rejected + SELECTs capped in runKbQuery. CORS is open (above).
