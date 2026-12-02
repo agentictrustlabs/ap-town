@@ -257,3 +257,16 @@ describe('a failed card read names the card by host and path only (fix-up 4)', (
     expect(JSON.stringify(r)).not.toMatch(/GATEWAYTOKEN123|hunter2pass/);
   });
 });
+
+describe('a card URL from a public record keeps host and path, never a configured secret (fix-up 5)', () => {
+  it('a path that embeds the Worker\'s own gateway token: the reason, as it leaves the Worker, drops the token and keeps the rest', async () => {
+    const { redactorFor } = await import('@ap-town/redact');
+    const env = { RPC_URL: 'https://rpc.town.example/?k=GATEWAYtoken0042xyz', GRAPHDB_PASSWORD: 'graphPASSWORD77' };
+    const cardUri = 'https://card.example/agents/GATEWAYtoken0042xyz/carol.json';
+    const { deps } = harness({ file: await releasedFile(), records: { cardUri, a2aEndpoint: null } });
+    const r = await projectShelfEntry(deps, hint);
+    const shown = redactorFor(env)(JSON.stringify(r));
+    expect(shown).toContain('https://card.example/agents/[redacted]/carol.json');
+    expect(shown).not.toContain('GATEWAYtoken0042');
+  });
+});

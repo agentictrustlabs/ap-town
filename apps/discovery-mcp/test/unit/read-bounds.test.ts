@@ -89,3 +89,17 @@ describe('/health names the KB without credentials (fix-up 4 sweep)', () => {
     expect(body).not.toMatch(/PASSsecret7|TOKENsecret8|repositories/);
   });
 });
+
+describe('an upstream error body never carries a configured credential out (fix-up 5)', () => {
+  it('/kb/query: GraphDB answers 400 echoing its request URL; the configured query token is not in the response', async () => {
+    const { vi } = await import('vitest');
+    vi.stubGlobal('fetch', async (u: unknown) => new Response(`MALFORMED QUERY at ${String(u)}`, { status: 400 }));
+    try {
+      const res = await app.request('/kb/query', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: 'SELECT ?s WHERE { ?s ?p ?o } LIMIT 5' }) },
+        { GRAPHDB_QUERY_URL: 'https://graphdb.example/repositories/kb?token=QTOKENsecret99' } as never);
+      const body = await res.text();
+      expect(body).toContain('GraphDB 400');
+      expect(body).not.toContain('QTOKENsecret99');
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
