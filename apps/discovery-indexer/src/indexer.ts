@@ -376,7 +376,9 @@ export class DiscoveryIndexer {
     return { written: nodes.filter((n) => !out.has(n.smartAgent)), rejected, unwritten };
   }
 
-  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[] }> {
+  /** `custodyNotReplaced` set ⇒ the run is NOT a success: the agents it wrote stand, the custody graph is the one before
+   *  it, and the next full run (or scripts/rebuild-custody.ts) completes the replacement (fix-up 5). */
+  async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[]; rejected: Array<{ smartAgent: string; error: string }>; unwritten: string[]; custodyNotReplaced: string | null }> {
     const latest = await this.client.getBlockNumber();
     const attestations = await this.prefetchAttestations(latest);
     const acc = new Map<string, AgentNode>();
@@ -388,11 +390,11 @@ export class DiscoveryIndexer {
       console.warn(`[agent-indexer] custody scan INCOMPLETE (${custodyTokens.length} tokens for ${nodes.length} agents) — existing custody graph PRESERVED, not replaced. Fix the RPC and re-run (scripts/rebuild-custody.ts).`);
     }
     await this.store.upsert(nodes);
-    if (custodyComplete) await this.store.setCustodyTokens(custodyTokens);
+    if (custodyComplete) await this.store.setCustodyTokens(custodyTokens, latest);
     await this.store.flush();
-    const notReplaced = this.store.custodyNotReplaced;
-    if (notReplaced) console.warn(`[agent-indexer] ${notReplaced} — existing custody graph PRESERVED. Re-run once every agent writes (or scripts/rebuild-custody.ts).`);
+    const notReplaced = this.store.custodyNotReplaced ?? null;
+    if (notReplaced) console.warn(`[agent-indexer] ${notReplaced} — existing custody graph PRESERVED. Re-run (or scripts/rebuild-custody.ts) to complete it.`);
     const { written, rejected, unwritten } = this.flushOutcome(nodes);
-    return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten };
+    return { count: written.length, registered: written.filter((n) => n.facets.some((f) => f.kind === 'registry' && f.present)).length, custodyTokens: custodyTokens.length, nodes: written, rejected, unwritten, custodyNotReplaced: notReplaced };
   }
 }

@@ -202,7 +202,7 @@ describe('the full custody replacement never runs past a failed agent write (aud
     vi.stubGlobal('fetch', db.fetch);
     const store = new SparqlGraphStore('https://graphdb.invalid/statements');
     await store.upsert([node(A, 10, []), node(B, 10, [])]);
-    await store.setCustodyTokens([tA, tB]);
+    await store.setCustodyTokens([tA, tB], 10);
     await store.flush();
     vi.unstubAllGlobals();
     return { store, bodies: db.bodies };
@@ -232,6 +232,89 @@ describe('the full custody replacement never runs past a failed agent write (aud
     const g = seeded();
     const { store } = await fullRun(g);
     expect(members(g)).toEqual([custodyMemberIri(tA as `0x${string}`), custodyMemberIri(tB as `0x${string}`)].sort());
+    expect(store.custodyNotReplaced).toBeNull();
+  });
+});
+
+describe('the custody replacement agrees with the agent state the graph holds (audit P9-4, fix-up 5)', () => {
+  const tOld = '0x' + '0d'.repeat(32), tA = '0x' + 'a1'.repeat(32), tB = '0x' + 'b1'.repeat(32);
+  const seeded = () => {
+    const g = new MiniGraph();
+    g.update(`INSERT DATA { GRAPH <${CUSTODY_GRAPH}> { <${custodyMemberIri(tOld as `0x${string}`)}> a <https://agenticprimitives.dev/ns/core#CustodyMember> } }`);
+    return g;
+  };
+  async function fullRun(g: MiniGraph, refuse?: (body: string) => number | null) {
+    const db = graphDbFetch(g, refuse);
+    vi.stubGlobal('fetch', db.fetch);
+    const store = new SparqlGraphStore('https://graphdb.invalid/statements');
+    await store.upsert([node(A, 10, []), node(B, 10, [])]);
+    await store.setCustodyTokens([tA, tB], 10);
+    await store.flush();
+    vi.unstubAllGlobals();
+    return { store, bodies: db.bodies };
+  }
+  const members = (g: MiniGraph) => g.triples(CUSTODY_GRAPH).map(([s]) => s).sort();
+  const replaced = [custodyMemberIri(tA as `0x${string}`), custodyMemberIri(tB as `0x${string}`)].sort();
+
+  it('an agent the graph holds from block 12 (superseded) blocks the block-10 replacement, and the store says so', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const g = seeded();
+    await write(g, [node(A, 12, [])]);
+    const { store } = await fullRun(g);
+    expect(store.superseded.map((u) => u.smartAgent)).toEqual([A]);
+    expect(members(g)).toEqual([custodyMemberIri(tOld as `0x${string}`)]);
+    expect(store.custodyNotReplaced).toMatch(/not replaced/);
+    expect(g.objects(agentIri(CHAIN, A), PREDICATE.blockNumber)).toEqual(['12']);
+  });
+
+  it('a node written from a later block by another writer, after this run\'s agents, blocks the replacement too', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const g = seeded();
+    const C = '0x' + 'cc'.repeat(20);
+    // Another run lands C at block 12 between this run's agent writes and its custody request.
+    const { store } = await fullRun(g, (body) => {
+      if (body.includes('DELETE { GRAPH') && !g.objects(agentIri(CHAIN, C), PREDICATE.blockNumber).length) {
+        g.update(`INSERT DATA { <${agentIri(CHAIN, C)}> <${PREDICATE.blockNumber}> 12 }`);
+      }
+      return null;
+    });
+    expect(store.superseded).toEqual([]);
+    expect(members(g)).toEqual([custodyMemberIri(tOld as `0x${string}`)]);
+    expect(store.custodyNotReplaced).toMatch(/block after 10/);
+  });
+
+  it('the custody request answered 503: the agents stand, custody is as before, the flush reports it (no success, no throw)', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const g = seeded();
+    const { store } = await fullRun(g, (body) => (body.includes(CUSTODY_GRAPH) && body.includes('DELETE { GRAPH') ? 503 : null));
+    expect(g.objects(agentIri(CHAIN, A), PREDICATE.blockNumber)).toEqual(['10']);
+    expect(g.objects(agentIri(CHAIN, B), PREDICATE.blockNumber)).toEqual(['10']);
+    expect(members(g)).toEqual([custodyMemberIri(tOld as `0x${string}`)]);
+    expect(store.custodyNotReplaced).toMatch(/replacement request failed: 503/);
+    // the next run completes it
+    const next = await fullRun(g);
+    expect(next.store.custodyNotReplaced).toBeNull();
+    expect(members(g)).toEqual(replaced);
+  });
+
+  it('run() returns the unreplaced custody so the CLI does not report success', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { DiscoveryIndexer } = await import('../src/indexer.js');
+    const g = seeded();
+    vi.stubGlobal('fetch', graphDbFetch(g, (body) => (body.includes('DELETE { GRAPH') ? 503 : null)).fetch);
+    const idx = new DiscoveryIndexer({ rpcUrl: 'https://rpc.invalid', logsRpcUrl: 'https://logs.invalid', chainId: CHAIN, tlds: [], attestLookback: 0, attestChunk: 1999, custodyWindow: 0, attestationRegistry: '0x' + '06'.repeat(20) } as never, new SparqlGraphStore('https://graphdb.invalid/statements'));
+    const client = { getBlockNumber: async () => 100n, getLogs: async () => [], readContract: async () => { throw new Error('no chain'); } };
+    Object.assign(idx as object, { client, logsClient: client });
+    const r = await idx.run();
+    expect(r.custodyNotReplaced).toMatch(/replacement request failed: 503/);
+    expect(members(g)).toEqual([custodyMemberIri(tOld as `0x${string}`)]);
+  });
+
+  it('control: nothing later in the graph — replaced whole, confirmed', async () => {
+    const g = seeded();
+    const { store } = await fullRun(g);
+    expect(members(g)).toEqual(replaced);
     expect(store.custodyNotReplaced).toBeNull();
   });
 });

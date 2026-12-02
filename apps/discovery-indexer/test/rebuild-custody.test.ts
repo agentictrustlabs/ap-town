@@ -18,7 +18,7 @@ describe('rebuild-custody prints no configured credential (fix-up 4)', () => {
     vi.stubGlobal('fetch', async (u: unknown, init?: RequestInit) => {
       urls.push(String(u));
       const type = new Headers(init?.headers).get('content-type') ?? '';
-      if (type.startsWith('application/sparql-query')) return Response.json({ head: { vars: ['sa'] }, results: { bindings: [] } });
+      if (type.startsWith('application/sparql-query')) return String(init?.body).startsWith('ASK') ? Response.json({ boolean: false }) : Response.json({ head: { vars: ['sa'] }, results: { bindings: [] } });
       if (type.startsWith('application/sparql-update')) return new Response(null, { status: 204 });
       const rpc = JSON.parse(String(init?.body)) as { id: number; method: string };
       return Response.json({ jsonrpc: '2.0', id: rpc.id, result: rpc.method === 'eth_blockNumber' ? '0x64' : '0x' });

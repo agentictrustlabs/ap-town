@@ -69,8 +69,9 @@ export interface AgentNode {
 export interface AboxStore {
   upsert(nodes: AgentNode[]): Promise<void>;
   /** Replace the custody-membership set (ADR-0040): opaque, public, on-chain-reproducible tokens written
-   *  to a private named graph, never as plaintext agent→custodian edges. Full-rebuild — for the full run. */
-  setCustodyTokens(tokens: string[]): Promise<void>;
+   *  to a private named graph, never as plaintext agent→custodian edges. Full-rebuild — for the full run. `atBlock` is
+   *  the block the tokens were read at: the replacement is not made over a graph that holds state from a later block. */
+  setCustodyTokens(tokens: string[], atBlock: bigint | number): Promise<void>;
   /** Add custody tokens WITHOUT a full rebuild (the targeted on-create projection — must not wipe others). */
   addCustodyTokens(tokens: string[]): Promise<void>;
   flush(): Promise<void>;
@@ -132,7 +133,7 @@ export class JsonLdFileStore implements AboxStore {
       if (n.custodyTokens?.length) this.custody = [...new Set([...this.custody, ...n.custodyTokens])];
     }
   }
-  async setCustodyTokens(tokens: string[]) { this.custody = tokens; }
+  async setCustodyTokens(tokens: string[], _atBlock: bigint | number) { this.custody = tokens; }
   async addCustodyTokens(tokens: string[]) { this.custody = [...new Set([...this.custody, ...tokens])]; }
   async flush() {
     const doc = {
@@ -220,6 +221,7 @@ export function repositoryEndpoint(statementsUrl: string): string | null {
 export class SparqlGraphStore implements AboxStore {
   private pending: AgentNode[] = [];
   private custody: string[] | null = null;
+  private custodyBlock = 0n;
   private custodyInsert: string[] = [];
   /** Agents the last flush refused deterministically (a value not expressible as a SPARQL term, or GraphDB answered
    *  400 to the agent's update), with why. Retrying cannot help. */
@@ -230,14 +232,17 @@ export class SparqlGraphStore implements AboxStore {
   superseded: Array<{ smartAgent: string; error: string }> = [];
   /** Where the read-back after each agent's write is asked. GraphDB / RDF4J: the repository, beside `…/statements`. */
   private queryEndpoint: string | null;
-  /** After `flush`: why a requested full custody replacement was NOT made (an agent of the same flush was not written),
-   *  or null. The custody graph is then left exactly as it was. */
+  /** After `flush`: why a requested full custody replacement was NOT made or not confirmed — an agent of the same flush
+   *  was not written or is held from a later block, the graph holds state from a block after the tokens', or the
+   *  replacement request itself failed — or null when it was made (or none was asked). The agents a flush wrote stay
+   *  written either way; the next full run (or rebuild-custody) makes the replacement. A caller must not report a run
+   *  with this set as a success. */
   custodyNotReplaced: string | null = null;
   constructor(private endpoint: string, private auth: SparqlAuth = {}, queryEndpoint?: string) {
     this.queryEndpoint = queryEndpoint ?? repositoryEndpoint(endpoint);
   }
   async upsert(nodes: AgentNode[]) { this.pending.push(...nodes); }
-  async setCustodyTokens(tokens: string[]) { this.custody = tokens; }
+  async setCustodyTokens(tokens: string[], atBlock: bigint | number) { this.custody = tokens; this.custodyBlock = BigInt(atBlock); }
   async addCustodyTokens(tokens: string[]) { this.custodyInsert.push(...tokens); }
 
   private headers(): Record<string, string> {
@@ -328,34 +333,63 @@ export class SparqlGraphStore implements AboxStore {
       }
       this.pending = [];
     }
-    const stmts: string[] = [];
-    if (this.custody !== null && (this.unwritten.length || this.rejected.length)) {
+    const notWritten = this.unwritten.length + this.rejected.length;
+    if (this.custody !== null && (notWritten || this.superseded.length)) {
       // The full replacement belongs to the agents of this run; it is not made past an agent that was not written
-      // (audit P9-4, fix-up 4), so the graph's agents and its custody set never come from two different runs. The
-      // existing custody graph stays as it was; a run that writes every agent (or rebuild-custody) replaces it.
-      this.custodyNotReplaced = `custody graph not replaced: ${this.unwritten.length + this.rejected.length} agent(s) of this run were not written`;
+      // (audit P9-4, fix-up 4), nor over an agent the graph already holds from a later block (fix-up 5): the tokens
+      // were read at this run's block, and the graph's agents and its custody set must not come from two blocks.
+      this.custodyNotReplaced = notWritten
+        ? `custody graph not replaced: ${notWritten} agent(s) of this run were not written`
+        : `custody graph not replaced: ${this.superseded.length} agent(s) are held from a block after this run's ${this.custodyBlock}`;
       console.log(`[store] ${this.custodyNotReplaced}`);
       this.custody = null;
     }
     if (this.custody !== null) {
-      // Full rebuild of the opaque custody-membership graph (ADR-0040): drop then re-insert, so revoked
-      // custodians drop out. Tokens are public + on-chain-reproducible; no agent→custodian edge is stored.
-      stmts.push(`DROP SILENT GRAPH ${iri(CUSTODY_GRAPH)}`);
-      if (this.custody.length) {
-        const cm = this.custody.map((t) => `${iri(custodyMemberIri(t as `0x${string}`))} a ${iri(CUSTODY_MEMBER_CLASS)} .`).join('\n');
-        stmts.push(`INSERT DATA { GRAPH ${iri(CUSTODY_GRAPH)} {\n${cm}\n} }`);
-      }
+      const tokens = this.custody;
+      const block = this.custodyBlock;
+      this.custody = null;
+      this.custodyNotReplaced = await this.replaceCustody(tokens, block);
+      if (this.custodyNotReplaced) console.log(`[store] ${this.custodyNotReplaced}`);
     }
     if (this.custodyInsert.length) {
       // Targeted projection: ADD this agent's tokens without dropping the graph (don't disturb others).
       const cm = this.custodyInsert.map((t) => `${iri(custodyMemberIri(t as `0x${string}`))} a ${iri(CUSTODY_MEMBER_CLASS)} .`).join('\n');
-      stmts.push(`INSERT DATA { GRAPH ${iri(CUSTODY_GRAPH)} {\n${cm}\n} }`);
+      const res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: `INSERT DATA { GRAPH ${iri(CUSTODY_GRAPH)} {\n${cm}\n} }` });
+      if (!res.ok) throw new Error(`SPARQL update failed: ${res.status} ${await res.text().catch(() => '')}`);
+      this.custodyInsert = [];
     }
-    if (!stmts.length) return;
-    const res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: stmts.join(';\n') });
-    if (!res.ok) throw new Error(`SPARQL update failed: ${res.status} ${await res.text().catch(() => '')}`);
-    this.custody = null;
-    this.custodyInsert = [];
+  }
+  /**
+   * Full rebuild of the opaque custody-membership graph (ADR-0040) from tokens read at `block`: every old member goes
+   * and the new set goes in, so revoked custodians drop out. Tokens are public + on-chain-reproducible; no
+   * agent→custodian edge is stored. Both statements run only while NO node of the graph carries a block stamp after
+   * `block` (fix-up 5) — a later projection's custody is never replaced by an older read — and they are one request, so
+   * they apply together or not at all. Returns null when the replacement is confirmed, otherwise why it is not: a
+   * failed request leaves the agents this flush wrote standing and the custody graph as it was, and it is REPORTED for
+   * the next full run to complete, never thrown past the agents' outcome.
+   */
+  private async replaceCustody(tokens: string[], block: bigint): Promise<string | null> {
+    const newer = `?n ${iri(PREDICATE.blockNumber)} ?b FILTER(?b > ${num(Number(block))})`;
+    const cm = tokens.map((t) => `${iri(custodyMemberIri(t as `0x${string}`))} a ${iri(CUSTODY_MEMBER_CLASS)} .`).join('\n');
+    const body = [
+      `DELETE { GRAPH ${iri(CUSTODY_GRAPH)} { ?m ?p ?o } } WHERE { GRAPH ${iri(CUSTODY_GRAPH)} { ?m ?p ?o } FILTER NOT EXISTS { ${newer} } }`,
+      ...(tokens.length ? [`INSERT { GRAPH ${iri(CUSTODY_GRAPH)} {\n${cm}\n} } WHERE { FILTER NOT EXISTS { ${newer} } }`] : []),
+    ].join(';\n');
+    let res: Response;
+    try { res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body }); }
+    catch (e) { return `custody graph not replaced: the replacement request failed (${String((e as Error)?.message ?? e).slice(0, 160)})`; }
+    if (!res.ok) return `custody graph not replaced: the replacement request failed: ${res.status} ${(await res.text().catch(() => '')).slice(0, 160)}`;
+    // A guarded update that matched nothing answers 2xx like one that applied: whether it applied is read back.
+    if (!this.queryEndpoint) return 'custody graph replacement not confirmed: no query endpoint is configured';
+    let later: boolean;
+    try {
+      const ask = await fetch(this.queryEndpoint, { method: 'POST', headers: { ...this.headers(), 'content-type': 'application/sparql-query', accept: 'application/sparql-results+json' }, body: `ASK { ${newer} }` });
+      if (!ask.ok) throw new Error(`SPARQL query failed: ${ask.status}`);
+      const v = ((await ask.json().catch(() => null)) as { boolean?: unknown } | null)?.boolean;
+      if (typeof v !== 'boolean') throw new Error('SPARQL ASK answered no boolean');
+      later = v;
+    } catch (e) { return `custody graph replacement not confirmed: ${String((e as Error)?.message ?? e).slice(0, 160)}`; }
+    return later ? `custody graph not replaced: the graph holds state from a block after ${block}` : null;
   }
   /** Does the graph hold `n` stamped with the block of this projection (its own write, or an equal-block one)? */
   private async holdsBlock(n: AgentNode): Promise<boolean> {

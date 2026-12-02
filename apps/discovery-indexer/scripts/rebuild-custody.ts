@@ -65,8 +65,13 @@ if ((!complete || (sas.length > 0 && tokens.length === 0)) && env.ALLOW_PARTIAL 
   process.exit(2);
 }
 if (!complete) console.warn('[rebuild-custody] ALLOW_PARTIAL=1 — writing an INCOMPLETE custody graph; re-run without it once the RPC cooperates.');
-await store.setCustodyTokens(tokens);
+await store.setCustodyTokens(tokens, latest);
 await store.flush();
+if (store.custodyNotReplaced) {
+  console.error(`[rebuild-custody] ${store.custodyNotReplaced}`);
+  process.exitCode = 1;
+  return;
+}
 console.log('[rebuild-custody] custody graph replaced');
 }
 

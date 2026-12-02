@@ -65,7 +65,7 @@ console.log(`[agent-indexer] projectors: ${PROJECTORS.map((p) => p.kind).join(',
 
 const t0 = Date.now();
 // A failure is printed through `publicError`: viem's errors carry the request URL, and the RPC URLs carry a token.
-const { count, registered, custodyTokens, nodes, rejected, unwritten } = await new DiscoveryIndexer(cfg, store).run().catch((e: unknown) => {
+const { count, registered, custodyTokens, nodes, rejected, unwritten, custodyNotReplaced } = await new DiscoveryIndexer(cfg, store).run().catch((e: unknown) => {
   console.error('[agent-indexer] failed:', publicError(e, [cfg.rpcUrl, cfg.logsRpcUrl, process.env.GRAPHDB_URL]));
   return process.exit(1);
 });
@@ -74,6 +74,10 @@ const ms = Date.now() - t0;
 console.log(`\n[agent-indexer] projected ${count} named Smart Agents (${registered} with a registry entry, ${custodyTokens} custody tokens) in ${ms} ms`);
 if (rejected.length || unwritten.length) {
   console.log(`[agent-indexer] NOT written: ${rejected.length} refused (${rejected.map((r) => r.smartAgent).join(', ')}), ${unwritten.length} failed — re-run for these (${unwritten.join(', ')})`);
+  process.exitCode = 1;
+}
+if (custodyNotReplaced) {
+  console.log(`[agent-indexer] NOT complete: ${custodyNotReplaced} — re-run (or scripts/rebuild-custody.ts) to replace it`);
   process.exitCode = 1;
 }
 const coverage: Record<string, number> = {};
