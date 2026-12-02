@@ -306,7 +306,7 @@ export class DiscoveryIndexer {
    *  store incrementally, skipping the full TLD enumeration. Only agents that reverse-resolve to a name
    *  reach the public KB (ADR-0040 — junk/unnamed SAs are ignored). Custody tokens are INSERTED, not
    *  full-rebuilt, so one agent's projection never disturbs the rest. Idempotent (per-subject upsert). */
-  async projectAgents(sas: Address[]): Promise<{ projected: string[]; custodyTokens: number; nodes: AgentNode[] }> {
+  async projectAgents(sas: Address[]): Promise<{ projected: string[]; custodyTokens: number; nodes: AgentNode[]; failed: string[]; rejected: Array<{ smartAgent: string; error: string }> }> {
     const latest = await this.client.getBlockNumber();
     const block = Number(latest);
     // G1 — the targeted path used to hand the attestation projector `new Map()` unconditionally, so
@@ -317,17 +317,27 @@ export class DiscoveryIndexer {
     const scanned = this.cfg.attestLookback > 0;
     const attestations = scanned ? await this.prefetchAttestations(latest) : new Map<string, AttestationHit[]>();
     const nodes: AgentNode[] = [];
+    // One agent's failure (an RPC error, a malformed record) must not stop its neighbours (audit P9-4): it is
+    // reported in `failed` for the caller to retry, and the batch carries on.
+    const failed: string[] = [];
     for (const sa of sas) {
+     try {
       const name = ((await this.client.readContract({ address: this.cfg.resolver, abi: RESOLVER_ABI, functionName: 'reverseResolveString', args: [sa] }).catch(() => '')) as string) || null;
       if (!name) continue; // not a named agent → not in the public discovery KB
       nodes.push(await this.projectAgent(sa, name, namehash(name), block, attestations, scanned));
+     } catch (e) {
+      console.log('[indexer] projection failed for one agent, batch continues:', String(sa).slice(0, 64), String((e as Error)?.message ?? e).slice(0, 200));
+      failed.push(sa);
+     }
     }
-    if (!nodes.length) return { projected: [], custodyTokens: 0, nodes: [] };
+    if (!nodes.length) return { projected: [], custodyTokens: 0, nodes: [], failed, rejected: [] };
     const tokens = await this.scanCustody(latest, nodes.map((n) => n.smartAgent as Address));
     await this.store.upsert(nodes);
     await this.store.addCustodyTokens(tokens);
     await this.store.flush();
-    return { projected: nodes.map((n) => n.name as string), custodyTokens: tokens.length, nodes };
+    const rejected = 'rejected' in this.store ? (this.store as { rejected: Array<{ smartAgent: string; error: string }> }).rejected : [];
+    const rejectedSet = new Set(rejected.map((r) => r.smartAgent));
+    return { projected: nodes.filter((n) => !rejectedSet.has(n.smartAgent)).map((n) => n.name as string), custodyTokens: tokens.length, nodes, failed, rejected };
   }
 
   async run(): Promise<{ count: number; registered: number; custodyTokens: number; nodes: AgentNode[] }> {

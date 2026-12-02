@@ -4,6 +4,7 @@
 // facet. The indexer runs ALL projectors per agent and merges their facets into a single A-box node keyed
 // by the SA. Adding a source = drop a FacetProjector here; the pipeline, store, and UI are unchanged.
 
+import { fetchTextBounded } from '@agenticprimitives/a2a/standard';
 import { parseCapabilityIds } from '@agenticprimitives/capability-claims';
 import { keccak256, toBytes, type Address, type Hex, type PublicClient } from 'viem';
 import { RESOLVER_ABI, NAME_REGISTRY_ABI, REGISTRY_ABI, REGISTRY_STATUS, PROFILE_RESOLVER_ABI, NAME_ATTR_RESOLVER_ABI, RELATIONSHIP_ABI, EDGE_STATUS } from './abi.js';
@@ -344,6 +345,20 @@ interface CardOffering {
 }
 interface OfferingsCard { ok?: boolean; agentId?: string; view?: string; observedAt?: number; offerings?: CardOffering[] }
 
+/** The card is attacker-authored JSON (P9-1/P9-4): a field is accepted only as the type the projection expects —
+ *  a bounded string, a list of bounded strings, a finite number — and anything else is dropped, never coerced. */
+const CARD_TEXT_MAX = 2000;
+const CARD_LIST_MAX = 64;
+const CARD_BYTES_MAX = 512 * 1024;
+const CARD_OFFERINGS_MAX = 200;
+export const cardText = (v: unknown): string | undefined => (typeof v === 'string' && v.length > 0 && v.length <= CARD_TEXT_MAX ? v : undefined);
+export const cardTexts = (v: unknown): string[] | undefined => {
+  if (!Array.isArray(v)) return undefined;
+  const out = v.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= CARD_TEXT_MAX).slice(0, CARD_LIST_MAX);
+  return out.length ? out : undefined;
+};
+export const cardInstant = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 4e12 ? Math.floor(v) : undefined);
+
 const CRAWL_TIMEOUT_MS = 5000;
 /** sha256 of the raw card body (provenance digest). Web Crypto is available in the Worker (nodejs_compat)
  *  + Node 20 runtimes the indexer runs in. */
@@ -375,39 +390,41 @@ const offerings: FacetProjector = {
     if (!a2a) return unknown();
     const url = `${a2a.replace(/\/$/, '')}/offerings?view=public`;
     try {
-      const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(CRAWL_TIMEOUT_MS) });
+      // A record-derived URL: https only, no redirects, a deadline and a byte cap (P9-11) — the package's bounded fetch.
+      const { res, text } = await fetchTextBounded((u, i) => fetch(u, i), url, { headers: { accept: 'application/json' } }, { timeoutMs: CRAWL_TIMEOUT_MS, maxBytes: CARD_BYTES_MAX });
       if (!res.ok) return unknown(`crawl ${url} → HTTP ${res.status}`);
-      const text = await res.text();
       const card = JSON.parse(text) as OfferingsCard;
+      if (typeof card !== 'object' || card === null) return unknown(`crawl ${url} → card is not an object`);
       // Single-tenant trust check: the host must claim exactly this SA, or we don't index its offerings.
-      if (card.agentId && card.agentId.toLowerCase() !== sa.toLowerCase()) {
+      if (card.agentId !== undefined && (typeof card.agentId !== 'string' || card.agentId.toLowerCase() !== sa.toLowerCase())) {
         return unknown(`crawl ${url} → agentId ${card.agentId} ≠ ${sa} (foreign-SA card; not indexed)`);
       }
-      const list = Array.isArray(card.offerings) ? card.offerings : [];
-      const observedAt = typeof card.observedAt === 'number' ? card.observedAt : Math.floor(Date.now() / 1000);
+      const list = (Array.isArray(card.offerings) ? card.offerings : []).filter((o): o is CardOffering => typeof o === 'object' && o !== null).slice(0, CARD_OFFERINGS_MAX);
+      const observedAt = cardInstant(card.observedAt) ?? Math.floor(Date.now() / 1000);
       const cardDigest = await digestOf(text);
-      const children: ProjectedChildNode[] = list.filter((o) => o.skillId).map((o) => {
+      const children: ProjectedChildNode[] = list.filter((o) => cardText(o.skillId)).map((o) => {
         const data: Record<string, string | number | string[]> = {
-          [PREDICATE.skillId]: o.skillId!,
+          [PREDICATE.skillId]: cardText(o.skillId)!,
           [PREDICATE.sourceEndpoint]: a2a,
           [PREDICATE.observedAt]: observedAt,
           [PREDICATE.cardDigest]: cardDigest,
         };
-        if (o.version) data[PREDICATE.offeringVersion] = o.version;
-        if (o.name) data[PREDICATE.offeringName] = o.name;
+        if (cardText(o.version)) data[PREDICATE.offeringVersion] = cardText(o.version)!;
+        if (cardText(o.name)) data[PREDICATE.offeringName] = cardText(o.name)!;
         // G8, third writer — an OFFERING's blurb, not an agent's. Distinct subject, so nothing was ever
         // clobbered here; but `approf:description` is domain-restricted to `approf:AgentProfile`, so this
         // typed every crawled Offering as an agent profile. `apdisc:offeringDescription` mirrors
         // `apdisc:offeringName` directly above it. Nothing read the old triple (the MCP's getOfferings
         // never selected it), so no consumer regresses.
-        if (o.description) data[PREDICATE.offeringDescription] = o.description;
-        if (o.effect) data[PREDICATE.effect] = o.effect;
-        if (o.exposure) data[PREDICATE.exposure] = o.exposure;
-        if (o.family) data[PREDICATE.offeringFamily] = o.family;
+        if (cardText(o.description)) data[PREDICATE.offeringDescription] = cardText(o.description)!;
+        if (cardText(o.effect)) data[PREDICATE.effect] = cardText(o.effect)!;
+        if (cardText(o.exposure)) data[PREDICATE.exposure] = cardText(o.exposure)!;
+        if (cardText(o.family)) data[PREDICATE.offeringFamily] = cardText(o.family)!;
         if (typeof o.hasInputSchema === 'boolean') data[PREDICATE.hasInputSchema] = String(o.hasInputSchema);
-        if (o.status) data[PREDICATE.offeringStatus] = o.status;
-        if (o.requiredCapabilities?.length) data[PREDICATE.requiredCapability] = o.requiredCapabilities;
-        return { iri: offeringIri(chainId, sa, o.skillId!), type: OFFERING_CLASS, linkPredicate: PREDICATE.hasOffering, data };
+        if (cardText(o.status)) data[PREDICATE.offeringStatus] = cardText(o.status)!;
+        const caps = cardTexts(o.requiredCapabilities);
+        if (caps) data[PREDICATE.requiredCapability] = caps;
+        return { iri: offeringIri(chainId, sa, cardText(o.skillId)!), type: OFFERING_CLASS, linkPredicate: PREDICATE.hasOffering, data };
       });
       // Successful crawl → present:true (even with zero offerings, so the store refreshes/clears stale ones).
       // `childLink` declares the predicate this facet OWNS, so a successful crawl that returns ZERO

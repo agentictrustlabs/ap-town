@@ -6,6 +6,7 @@
 import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { CLASS, NS, PREDICATE, agentIri } from './ontology.js';
+import { iri, lit, num, bool, term, isIriRef } from './sparql-terms.js';
 import { CUSTODY_GRAPH, CUSTODY_MEMBER_CLASS, custodyMemberIri } from './custody.js';
 
 /** A first-class CHILD node a facet projects alongside the agent (spec 286 Offerings). It is its OWN
@@ -136,22 +137,49 @@ export interface SparqlAuth {
   password?: string;
 }
 
-// NEW-IDX-1: escape control characters too, not just backslash + double-quote. A crawled PUBLIC A2A card /
-// profile field is attacker-supplied; a raw newline / tab / control char produced a malformed SPARQL
-// string literal that failed the WHOLE INSERT batch (availability — one self-published card griefs the
-// indexer). Named escapes for the common whitespace controls; \uXXXX for the rest of the C0 range.
-/** A JSON-LD style IRI reference in facet data — serialized as `<iri>`, never as a literal. */
-export const isIriRef = (v: unknown): v is { '@id': string } => typeof v === 'object' && v !== null && typeof (v as { '@id'?: unknown })['@id'] === 'string';
+export { lit, iri, isIriRef };
 
-export const lit = (v: string) =>
-  `"${v
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, '\\n')
-    .replace(/\r/g, '\\r')
-    .replace(/\t/g, '\\t')
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}"`;
+/** Every statement ONE agent projects, built only from the term constructors (iri/lit/num/term). Throws if any
+ *  value is not expressible — the caller drops that agent alone. */
+function buildNodeTriples(n: AgentNode): { subject: string; triples: string[]; freshChildren: Array<[string, string]> } {
+  if (!Number.isInteger(n.chainId)) throw new Error('chainId is not an integer');
+  const sIri = agentIri(n.chainId, n.smartAgent);
+  const s = iri(sIri);
+  const freshChildren: Array<[string, string]> = [];
+  const t = [`${s} a ${iri(CLASS.Agent)} .`, `${s} ${iri(PREDICATE.smartAgent)} ${lit(n.smartAgent)} .`];
+  if (n.kindClass) t.push(`${s} a ${iri(n.kindClass)} .`); // agent-kind subclass, when declared on-chain
+  if (n.derivedClass) t.push(`${s} a ${iri(n.derivedClass)} .`); // derived type (spec 346), when declared on-chain
+  if (n.name) t.push(`${s} ${iri(PREDICATE.name)} ${lit(n.name)} .`);
+  t.push(`${s} ${iri(PREDICATE.node)} ${lit(n.node)} .`);
+  t.push(`${s} ${iri(PREDICATE.blockNumber)} ${num(n.provenance.block)} .`);
+  // G7 — the aggregate `sh:conforms` the discovery matcher's `requireShaclConforms` mandate filters on.
+  t.push(`${s} ${iri(SH_CONFORMS)} ${bool(n.facets.filter((f) => f.present).every((f) => f.conforms))} .`);
+  for (const f of n.facets.filter((x) => x.present)) {
+    // Arrays are multivalued: one triple per element. A key that is not a full IRI (`startsWith('http')`) is a CURIE
+    // the projectors do not emit as data and is skipped; a value that is neither string, number nor IRI ref is skipped.
+    for (const [k, v] of Object.entries(f.data)) {
+      if (!k.startsWith('http')) continue;
+      for (const item of Array.isArray(v) ? v : [v]) {
+        if (typeof item === 'number' || typeof item === 'string' || isIriRef(item)) t.push(`${s} ${iri(k)} ${term(item)} .`);
+      }
+    }
+    // First-class child nodes: own subject, typed, linked from the agent. A defined `children` array (even empty)
+    // marks a SUCCESSFUL read → that link predicate is refreshed; `undefined` is "unknown" and preserves (ADR-0013).
+    if (Array.isArray(f.children)) {
+      for (const c of f.children) freshChildren.push([c.linkPredicate, s]);
+      if (f.childLink) freshChildren.push([f.childLink, s]);
+      for (const c of f.children) {
+        const ci = iri(c.iri);
+        t.push(`${s} ${iri(c.linkPredicate)} ${ci} .`, `${ci} a ${iri(c.type)} .`, `${ci} ${iri(PREDICATE.ofAgent)} ${s} .`);
+        for (const [k, v] of Object.entries(c.data)) {
+          if (!k.startsWith('http')) continue;
+          for (const item of Array.isArray(v) ? v : [v]) t.push(`${ci} ${iri(k)} ${term(item)} .`);
+        }
+      }
+    }
+  }
+  return { subject: s, triples: t, freshChildren };
+}
 
 /** GraphDB / SPARQL 1.1 Update store (agentkg.io). Enabled when GRAPHDB_URL is set. Idempotent: each
  *  agent's subject is DELETEd then re-INSERTed so re-runs converge (no duplicate triples). */
@@ -159,6 +187,8 @@ export class SparqlGraphStore implements AboxStore {
   private pending: AgentNode[] = [];
   private custody: string[] | null = null;
   private custodyInsert: string[] = [];
+  /** Agents the last flush refused to write (value not expressible as a SPARQL term), with why. */
+  rejected: Array<{ smartAgent: string; error: string }> = [];
   constructor(private endpoint: string, private auth: SparqlAuth = {}) {}
   async upsert(nodes: AgentNode[]) { this.pending.push(...nodes); }
   async setCustodyTokens(tokens: string[]) { this.custody = tokens; }
@@ -182,60 +212,25 @@ export class SparqlGraphStore implements AboxStore {
       // "unknown", not "zero" — ADR-0013). The discovery indexer Worker cannot fetch a same-account host
       // (Cloudflare loopback), so its crawl always fails and MUST preserve the CLI-populated offerings.
       const freshChildSubjects = new Map<string, Set<string>>(); // linkPredicate → subjects refreshed
-      const triples = this.pending.flatMap((n) => {
-        const s = `<${agentIri(n.chainId, n.smartAgent)}>`;
-        subjects.push(s);
-        const t = [`${s} a <${CLASS.Agent}> .`, `${s} <${PREDICATE.smartAgent}> ${lit(n.smartAgent)} .`];
-        if (n.kindClass) t.push(`${s} a <${n.kindClass}> .`); // agent-kind subclass, when declared on-chain
-        if (n.derivedClass) t.push(`${s} a <${n.derivedClass}> .`); // derived type (spec 346), when declared on-chain
-        if (n.name) t.push(`${s} <${PREDICATE.name}> ${lit(n.name)} .`);
-        t.push(`${s} <${PREDICATE.node}> ${lit(n.node)} .`);
-        t.push(`${s} <${PREDICATE.blockNumber}> ${n.provenance.block} .`);
-        // G7 — `sh:conforms` existed ONLY in the dev JSON-LD store, so the discovery matcher's
-        // `requireShaclConforms` mandate filtered on a value the MCP defaulted to `true` for every agent:
-        // it always passed. Emit the same aggregate the JSON-LD store computes (every PRESENT facet
-        // conforms) so the mandate actually discriminates. A mandate that silently passes is worse than
-        // an absent one.
-        t.push(`${s} <${SH_CONFORMS}> ${n.facets.filter((f) => f.present).every((f) => f.conforms)} .`);
-        for (const f of n.facets.filter((x) => x.present)) {
-          // G1 ROOT CAUSE: this gate used to be `typeof v === 'string' || typeof v === 'number'`, so the
-          // relationship/attestation facets — whose values were ARRAYS — emitted nothing at all. Arrays are
-          // now multivalued: one triple per element, exactly as the child-node writer below already did.
-          // (The `startsWith('http')` half of the gate is correct — it means "the key is an IRI, not a
-          // CURIE" — and the projectors now emit full IRIs, which is the other half of the fix.)
-          for (const [k, v] of Object.entries(f.data)) {
-            if (!k.startsWith('http')) continue;
-            for (const item of Array.isArray(v) ? v : [v]) {
-              if (typeof item === 'number') t.push(`${s} <${k}> ${item} .`);
-              else if (typeof item === 'string') t.push(`${s} <${k}> ${lit(item)} .`);
-              else if (isIriRef(item)) t.push(`${s} <${k}> <${item['@id']}> .`); // object-valued (e.g. ap:agentType → skos concept)
-            }
+      // ONE agent's statements are built in isolation (audit P9-4): a value that cannot be a SPARQL term throws
+      // here and drops THAT agent from the batch (reported in `rejected`), never its neighbours. Nothing of a
+      // rejected agent is deleted either, so what is already indexed for it stays (a failed build is "unknown").
+      const triples: string[] = [];
+      this.rejected = [];
+      for (const n of this.pending) {
+        try {
+          const built = buildNodeTriples(n);
+          triples.push(...built.triples);
+          subjects.push(built.subject);
+          for (const [link, subj] of built.freshChildren) {
+            (freshChildSubjects.get(link) ?? freshChildSubjects.set(link, new Set()).get(link)!).add(subj);
           }
-          // First-class child nodes: own subject, typed, linked from the agent — spec 286 Offerings and the
-          // G1 trust fabric (aptrust:TrustGraphEdge / apatt:Attestation). A defined `children` array (even
-          // empty) marks a SUCCESSFUL read → this agent's children under THAT link predicate get refreshed
-          // below; `undefined` means "unknown" and preserves whatever is already indexed (ADR-0013).
-          if (Array.isArray(f.children)) {
-            for (const c of f.children) {
-              (freshChildSubjects.get(c.linkPredicate) ?? freshChildSubjects.set(c.linkPredicate, new Set()).get(c.linkPredicate)!).add(s);
-            }
-            // An empty children array still marks its facet's link predicate fresh, so removed children drop
-            // out. The projector declares which predicate it owns via `childLink`.
-            if (f.childLink) (freshChildSubjects.get(f.childLink) ?? freshChildSubjects.set(f.childLink, new Set()).get(f.childLink)!).add(s);
-            for (const c of f.children) {
-              const ci = `<${c.iri}>`;
-              t.push(`${s} <${c.linkPredicate}> ${ci} .`, `${ci} a <${c.type}> .`, `${ci} <${PREDICATE.ofAgent}> ${s} .`);
-              for (const [k, v] of Object.entries(c.data)) {
-                if (!k.startsWith('http')) continue;
-                for (const item of Array.isArray(v) ? v : [v]) {
-                  t.push(`${ci} <${k}> ${typeof item === 'number' ? item : isIriRef(item) ? `<${item['@id']}>` : lit(item)} .`);
-                }
-              }
-            }
-          }
+        } catch (e) {
+          const error = String((e as Error)?.message ?? e).slice(0, 200);
+          this.rejected.push({ smartAgent: String(n.smartAgent), error });
+          console.log('[store] rejected one agent, batch continues:', String(n.smartAgent).slice(0, 64), error);
         }
-        return t;
-      });
+      }
       // (a) Per child-link predicate, for the agents whose read of THAT facet succeeded: clear their OLD
       //     child nodes (reachable via the link, while it still exists) + the links; both re-inserted below.
       //     A relationship edge is shared by both endpoints, so the child node is only truly orphaned when
@@ -244,29 +239,31 @@ export class SparqlGraphStore implements AboxStore {
       for (const link of CHILD_LINK_PREDICATES) {
         const fresh = [...(freshChildSubjects.get(link) ?? [])];
         if (!fresh.length) continue;
-        const lp = `<${link}>`;
+        const lp = iri(link);
         stmts.push(`DELETE { ?c ?p ?o } WHERE { VALUES ?a { ${fresh.join(' ')} } ?a ${lp} ?c . ?c ?p ?o }`);
         stmts.push(`DELETE { ?a ${lp} ?c } WHERE { VALUES ?a { ${fresh.join(' ')} } ?a ${lp} ?c }`);
       }
       // (b) Idempotent reset of each agent's OWN triples — but PRESERVE every child link so a failed/absent
       //     read never orphans previously-indexed children (fresh ones were already cleared in (a)).
       const keepLinks = CHILD_LINK_PREDICATES.map((p) => `?p != <${p}>`).join(' && ');
-      stmts.push(`DELETE { ?s ?p ?o } WHERE { VALUES ?s { ${subjects.join(' ')} } ?s ?p ?o FILTER(${keepLinks}) }`);
-      stmts.push(`INSERT DATA {\n${triples.join('\n')}\n}`);
+      if (subjects.length) {
+        stmts.push(`DELETE { ?s ?p ?o } WHERE { VALUES ?s { ${subjects.join(' ')} } ?s ?p ?o FILTER(${keepLinks}) }`);
+        stmts.push(`INSERT DATA {\n${triples.join('\n')}\n}`);
+      }
     }
     if (this.custody !== null) {
       // Full rebuild of the opaque custody-membership graph (ADR-0040): drop then re-insert, so revoked
       // custodians drop out. Tokens are public + on-chain-reproducible; no agent→custodian edge is stored.
-      stmts.push(`DROP SILENT GRAPH <${CUSTODY_GRAPH}>`);
+      stmts.push(`DROP SILENT GRAPH ${iri(CUSTODY_GRAPH)}`);
       if (this.custody.length) {
-        const cm = this.custody.map((t) => `<${custodyMemberIri(t as `0x${string}`)}> a <${CUSTODY_MEMBER_CLASS}> .`).join('\n');
-        stmts.push(`INSERT DATA { GRAPH <${CUSTODY_GRAPH}> {\n${cm}\n} }`);
+        const cm = this.custody.map((t) => `${iri(custodyMemberIri(t as `0x${string}`))} a ${iri(CUSTODY_MEMBER_CLASS)} .`).join('\n');
+        stmts.push(`INSERT DATA { GRAPH ${iri(CUSTODY_GRAPH)} {\n${cm}\n} }`);
       }
     }
     if (this.custodyInsert.length) {
       // Targeted projection: ADD this agent's tokens without dropping the graph (don't disturb others).
-      const cm = this.custodyInsert.map((t) => `<${custodyMemberIri(t as `0x${string}`)}> a <${CUSTODY_MEMBER_CLASS}> .`).join('\n');
-      stmts.push(`INSERT DATA { GRAPH <${CUSTODY_GRAPH}> {\n${cm}\n} }`);
+      const cm = this.custodyInsert.map((t) => `${iri(custodyMemberIri(t as `0x${string}`))} a ${iri(CUSTODY_MEMBER_CLASS)} .`).join('\n');
+      stmts.push(`INSERT DATA { GRAPH ${iri(CUSTODY_GRAPH)} {\n${cm}\n} }`);
     }
     if (!stmts.length) return;
     const res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: stmts.join(';\n') });

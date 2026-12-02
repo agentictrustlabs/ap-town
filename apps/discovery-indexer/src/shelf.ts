@@ -22,6 +22,7 @@ import { parseSessionWrappedSignature, verifySessionLeafSignatureAt } from '@age
 import { hashDelegation } from '@agenticprimitives/delegation';
 import { canonicalDigest, computeLockDigest, computeReleaseId } from '@agenticprimitives/content-storage';
 import { PUBLISHED_WORK_TERMS as W, SHELF_GRAPH } from '@agenticprimitives/ontology';
+import { iri, lit } from './sparql-terms.js';
 import { writePassages, type VectorWriter, type WorkersAi } from './vectors.js';
 
 export interface ShelfHint { owner: string; entryId: string }
@@ -72,7 +73,6 @@ export function isShelfHint(v: unknown): v is ShelfHint {
 }
 
 export const workIri = (chainId: number, owner: string, entryId: string): string => `urn:ap:work:${chainId}:${owner.toLowerCase()}:${entryId}`;
-const lit = (s: string): string => JSON.stringify(s);
 
 async function sha256Hex(text: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -169,7 +169,7 @@ async function withdraw(deps: ShelfDeps, hint: ShelfHint, reason: string): Promi
   const key = `shelf:${hint.owner.toLowerCase()}:${hint.entryId}`;
   const prev = await deps.previousIds(key);
   if (prev.length) await deps.vectors.deleteByIds(prev);
-  await deps.sparqlUpdate(`DELETE WHERE { GRAPH <${SHELF_GRAPH}> { <${workIri(deps.chainId, hint.owner, hint.entryId)}> ?p ?o } }`);
+  await deps.sparqlUpdate(`DELETE WHERE { GRAPH ${iri(SHELF_GRAPH)} { ${iri(workIri(deps.chainId, hint.owner, hint.entryId))} ?p ?o } }`);
   await deps.rememberIds(key, []);
   return { status: 'withdrawn', owner: hint.owner, entryId: hint.entryId, reason, removed: prev.length };
 }
@@ -202,8 +202,8 @@ export async function projectShelfEntry(deps: ShelfDeps, hint: ShelfHint): Promi
   if (stale.length) await deps.vectors.deleteByIds(stale);
   const work = workIri(deps.chainId, owner, hint.entryId);
   await deps.sparqlUpdate([
-    `DELETE WHERE { GRAPH <${SHELF_GRAPH}> { <${work}> ?p ?o } }`,
-    `INSERT DATA { GRAPH <${SHELF_GRAPH}> {\n<${work}> a <${W.PublishedWork}> ;\n  <${W.publisher}> ${lit(owner.toLowerCase())} ;\n  <${W.title}> ${lit(read.file.name)} ;\n  <${W.releaseId}> ${lit(rel.releaseId)} ;\n  <${W.contentCommitment}> ${lit(read.file.commitment!)} ;\n  <${W.sourceEndpoint}> ${lit(endpoint)} ;\n  <${W.observedAt}> ${lit(observedAt)}${ids.map((id) => ` ;\n  <${W.vectorId}> ${lit(id)}`).join('')} .\n} }`,
+    `DELETE WHERE { GRAPH ${iri(SHELF_GRAPH)} { ${iri(work)} ?p ?o } }`,
+    `INSERT DATA { GRAPH ${iri(SHELF_GRAPH)} {\n${iri(work)} a ${iri(W.PublishedWork)} ;\n  ${iri(W.publisher)} ${lit(owner.toLowerCase())} ;\n  ${iri(W.title)} ${lit(read.file.name)} ;\n  ${iri(W.releaseId)} ${lit(rel.releaseId)} ;\n  ${iri(W.contentCommitment)} ${lit(read.file.commitment!)} ;\n  ${iri(W.sourceEndpoint)} ${lit(endpoint)} ;\n  ${iri(W.observedAt)} ${lit(observedAt)}${ids.map((id) => ` ;\n  ${iri(W.vectorId)} ${lit(id)}`).join('')} .\n} }`,
   ].join(';\n'));
   await deps.rememberIds(key, ids);
   return { status: 'projected', owner: hint.owner, entryId: hint.entryId, releaseId: rel.releaseId, passages: ids.length };
