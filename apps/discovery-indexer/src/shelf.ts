@@ -18,6 +18,7 @@
 // A hint is only a hint: `{owner, entryId}` — two public identifiers, no content. Losing one costs freshness; forging one
 // costs a read of the owner's own public lane, which answers exactly what it answers anyone.
 import { hashMessage, type Address, type Hex, type PublicClient } from 'viem';
+import { createClassifiedHashVerifier } from '@agenticprimitives/chain-state-viem';
 import { parseSessionWrappedSignature, verifySessionLeafSignatureAt } from '@agenticprimitives/a2a';
 import { fetchTextBounded, OUTBOUND_CARD_MAX_BYTES } from '@agenticprimitives/a2a/standard';
 import { hashDelegation } from '@agenticprimitives/delegation';
@@ -43,7 +44,7 @@ export interface ShelfDeps {
   /** Fetch a public URL — a service binding to the estate's agent Worker in production (CF-1042: a Worker cannot fetch a
    *  same-account hostname), the global fetch from the Node CLI. */
   fetchPublic: (url: string, init?: RequestInit) => Promise<Response>;
-  client: Pick<PublicClient, 'readContract' | 'verifyMessage'>;
+  client: Pick<PublicClient, 'readContract' | 'getCode'>;
   contracts: { delegationManager: Address; universalSignatureValidator: Address; timestampEnforcer: Address } | null;
   ai: WorkersAi;
   vectors: VectorWriter;
@@ -78,8 +79,6 @@ const bounded = (deps: ShelfDeps, url: string, init: RequestInit, maxBytes: numb
   fetchTextBounded((u, i) => deps.fetchPublic(u, i), url, init, { timeoutMs: LANE_TIMEOUT_MS, maxBytes });
 const parseJson = (t: string): unknown => { try { return JSON.parse(t); } catch { return null; } };
 const USV_ABI = [{ type: 'function', name: 'isValidSig', stateMutability: 'view', inputs: [{ name: 'signer', type: 'address' }, { name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bool' }] }] as const;
-const ERC1271_ABI = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'hash', type: 'bytes32' }, { name: 'signature', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
-const ERC1271_MAGIC = '0x1626ba7e';
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ type: 'bool' }] }] as const;
 
 export function isShelfHint(v: unknown): v is ShelfHint {
@@ -197,20 +196,19 @@ export async function verifyRelease(deps: Pick<ShelfDeps, 'client' | 'contracts'
     if (outage) throw new ChainUnreadable(outage);
     return failed;
   }
-  let ok: boolean;
-  try { ok = await deps.client.verifyMessage({ address: owner, message: { raw: rel.releaseId as Hex }, signature: rel.signature as Hex }); }
-  catch (e) { if (!isChainAnswer(e)) throw new ChainUnreadable(e); ok = false; }
+  // The owner's own voice, CLASSIFIED FIRST (spec 448 §0, review M-3): no code or an EIP-7702 designator is the EOA class and
+  // answers by ECDSA only (recovered locally — a designator's attached code is never asked); a contract answers by ERC-1271
+  // on the account itself. viem's `verifyMessage` is not that: it asks any address with code. The classifier folds a failed
+  // read into "no voice" (fail closed), so the reads are watched here: a `false` that rested on an outage is "could not be
+  // asked" (skipped, retried), never "withdrawn" — only an answer withdraws.
+  let outage: unknown = null;
+  const watched = {
+    getCode: async (a: { address: Address }) => { try { return await deps.client.getCode(a); } catch (e) { outage ??= e; throw e; } },
+    readContract: async (a: unknown) => { try { return await deps.client.readContract(a as never); } catch (e) { if (!isChainAnswer(e)) outage ??= e; throw e; } },
+  };
+  const ok = await createClassifiedHashVerifier(watched).verifyHash({ address: owner, hash: hashMessage({ raw: rel.releaseId as Hex }), signature: rel.signature as Hex });
   if (ok) return null;
-  // viem's verifyMessage answers `false` for a transport failure as well as for a refusal (it folds every call error
-  // into "not valid"), so a `false` withdraws only once the owner itself has refused the signature. This read can never
-  // make a release valid: an owner that now accepts it means the first answer was not one — retried, not projected.
-  try {
-    const magic = await deps.client.readContract({ address: owner, abi: ERC1271_ABI, functionName: 'isValidSignature', args: [hashMessage({ raw: rel.releaseId as Hex }), rel.signature as Hex] });
-    if (typeof magic === 'string' && magic.toLowerCase() === ERC1271_MAGIC) throw new ChainUnreadable(new Error('the signature check could not be completed'));
-  } catch (e) {
-    if (e instanceof ChainUnreadable) throw e;
-    if (!isChainAnswer(e)) throw new ChainUnreadable(e);
-  }
+  if (outage) throw new ChainUnreadable(outage);
   return 'the owner Smart Agent does not accept the release signature (ERC-1271)';
 }
 

@@ -15,7 +15,8 @@ import {
   cardContentDigest, signedCardContentDigest, importVerificationKey, jwkThumbprint, verifyA2ACardSignatures,
   decodeProtectedHeader, verifySmartAgentCardBinding, generateA2ACardSigningKey,
 } from '@agenticprimitives/agent-profile/a2a';
-import { createPublicClient, http, type Address, type Hex } from 'viem';
+import { createPublicClient, http } from 'viem';
+import { createClassifiedHashVerifier } from '@agenticprimitives/chain-state-viem';
 import { redactScript, clip } from '@ap-town/redact';
 // Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
 redactScript();
@@ -24,12 +25,10 @@ const arg = (k: string): string | undefined => { const i = process.argv.indexOf(
 const origin = (arg('origin') ?? 'https://town.faithnet.io').replace(/\/$/, '');
 const RPC = process.env.RPC_URL ?? process.env.FEDERATION_RPC_URL;
 if (!RPC) { console.error('RPC_URL is required — claim 4 is an on-chain read'); process.exit(2); }
-const ERC1271 = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'h', type: 'bytes32' }, { name: 's', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
 const pub = createPublicClient({ transport: http(RPC) });
-const erc1271Verifier = {
-  verifyHash: async ({ address, hash, signature }: { address: Address; hash: Hex; signature: Hex }) =>
-    (await pub.readContract({ address, abi: ERC1271, functionName: 'isValidSignature', args: [hash, signature] })) === '0x1626ba7e',
-};
+// The agent's own voice, classified first (spec 448 §0, review M-3): a contract answers by ERC-1271, an EOA or an EIP-7702
+// designator by ECDSA only — never viem's raw check, which asks a designator's attached code.
+const erc1271Verifier = createClassifiedHashVerifier(pub);
 const checks: string[] = []; const fails: string[] = [];
 const ok = (s: string) => { checks.push(s); console.log(`  ok   ${s}`); };
 const bad = (s: string) => { fails.push(s); console.error(`  FAIL ${s}`); };

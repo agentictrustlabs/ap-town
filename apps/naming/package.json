@@ -13,15 +13,15 @@
   },
   "dependencies": {
     "@ap-town/redact": "workspace:*",
-    "@agenticprimitives/agent-naming": "1.0.0-alpha.49",
-    "@agenticprimitives/contracts": "1.0.0-alpha.49",
+    "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
+    "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@ap-town/town-model": "workspace:*",
     "@ap-town/town-scene": "workspace:*",
     "react": "19.2.7",
     "react-dom": "19.2.7",
     "viem": "2.52.2",
     "@ap-town/town-ui": "workspace:*",
-    "@agenticprimitives/connect-client": "1.0.0-alpha.39"
+    "@agenticprimitives/connect-client": "1.0.0-alpha.40"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260605.1",

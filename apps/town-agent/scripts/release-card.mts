@@ -28,6 +28,7 @@ import {
   type SmartAgentCardBindingV1,
 } from '@agenticprimitives/agent-profile/a2a';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
+import { createClassifiedHashVerifier } from '@agenticprimitives/chain-state-viem';
 import { redactScript, addRedactionConfig, clip } from '@ap-town/redact';
 // Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
 redactScript();
@@ -108,12 +109,12 @@ if (!signature) { console.error(`  persona-sign refused: ${clip(JSON.stringify(s
 
 // ── 5. the agent's own account is the oracle: if it does not accept the signature, nothing is written ──
 const pub = createPublicClient({ transport: http(RPC) });
-const ERC1271 = [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ name: 'h', type: 'bytes32' }, { name: 's', type: 'bytes' }], outputs: [{ type: 'bytes4' }] }] as const;
 const verified = await verifySmartAgentCardBinding(
   { binding, chainId, verifyingContract: agent, signature },
   // The port is `erc1271Verifier.verifyHash` — passing a differently-named function made the call THROW, which the
-  // verifier reports as `signature_invalid`, indistinguishable from a bad signature. Worth the comment.
-  { erc1271Verifier: { verifyHash: async ({ address, hash, signature: sig }) => (await pub.readContract({ address, abi: ERC1271, functionName: 'isValidSignature', args: [hash as Hex, sig as Hex] })) === '0x1626ba7e' } },
+  // verifier reports as `signature_invalid`, indistinguishable from a bad signature. Classified first (spec 448 §0, review
+  // M-3): a contract account answers by ERC-1271, an EOA or an EIP-7702 designator by ECDSA only.
+  { erc1271Verifier: createClassifiedHashVerifier(pub) },
 );
 if (!verified.ok) { console.error(`  the agent's account does not accept this binding: ${verified.reason ?? JSON.stringify(verified)} — nothing written`); process.exit(1); }
 console.log(`  binding verified on chain through ERC-1271 by ${agent}`);
