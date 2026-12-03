@@ -3,11 +3,9 @@
 name = "town-agent"
 main = "worker/index.ts"
 compatibility_date = "2026-05-20"
-# Ring 0 orchestration alpha.30 imports the tool-policy ROOT (`MINIMUM_AUTHORITY`), whose barrel re-exports `lint.js`, a module
-# that imports node:fs and node:path. This Worker bundles orchestration through `harness/heartbeat`, and the runtime rejects the
-# upload without the flag ("No such module node:fs", code 10021). The lint code never runs here; the flag only lets the import resolve.
-# Remove when orchestration stops importing the barrel.
-compatibility_flags = ["nodejs_compat"]
+# No `nodejs_compat`: orchestration alpha.31 / harness alpha.34 no longer pull `node:fs` through the tool-policy barrel
+# (changeset workers-neutral-main-entries), and the dry-run bundle of this Worker holds no `node:*` import (spec 450 brief T4).
+# If a future Ring 0 release brings one back, the upload fails with "No such module node:fs" (10021): restore the flag then.
 
 [assets]
 directory = "./dist"

@@ -2,7 +2,7 @@
 // is a real answer (not public, re-saved since release, unsigned) — but never on a failure to look.
 import { describe, it, expect } from 'vitest';
 import { privateKeyToAccount } from 'viem/accounts';
-import { verifyMessage, type Hex } from 'viem';
+import { type Hex } from 'viem';
 import { canonicalDigest } from '@agenticprimitives/content-storage';
 import { projectShelfEntry, workIri, type ShelfDeps, type ShelfFile } from '../src/shelf.js';
 
@@ -45,7 +45,8 @@ function harness(opts: { file?: ShelfFile | null; text?: string; laneDown?: bool
       const page = text.slice(off, off + 300);
       return Response.json({ result: { parts: [{ data: { read: true, file: opts.file, text: page, chars: text.length, truncated: off + page.length < text.length } }] } });
     },
-    client: { readContract: async () => false, verifyMessage: (a: Parameters<typeof verifyMessage>[0]) => verifyMessage(a) } as never,
+    // An EOA owner (no code): the classified verifier answers by ECDSA, recovered locally — the chain is asked for code only.
+    client: { readContract: async () => false, getCode: async () => undefined } as never,
     contracts: null,
     ai: { run: async (_m, inputs) => ({ data: (inputs.text as string[]).map(() => [0.1, 0.2]) }) },
     vectors: { upsert: async (v) => { log.upserted.push(...v.map((x) => x.id)); }, deleteByIds: async (ids) => { log.deleted.push(...ids); } },
@@ -201,7 +202,7 @@ describe('a verification RPC outage is unknown, never invalid, and never disclos
   it('session-leaf release: the chain read fails → skipped (retried), nothing withdrawn, no token or URL in the reason', async () => {
     const { deps, log } = harness({ file: await leafSignedFile(), prev: ['keep'] });
     deps.contracts = contracts;
-    deps.client = { readContract: async () => { throw outage(); }, verifyMessage: async () => false } as never;
+    deps.client = { readContract: async () => { throw outage(); }, getCode: async () => undefined } as never;
     const r = await projectShelfEntry(deps, hint);
     expect(JSON.stringify(r)).not.toContain(TOKEN);
     expect(JSON.stringify(r)).not.toContain('rpc.example.test');
@@ -214,7 +215,7 @@ describe('a verification RPC outage is unknown, never invalid, and never disclos
   it('session-leaf release: a leaf the validator refuses (a revert) is still withdrawn', async () => {
     const { deps, log } = harness({ file: await leafSignedFile(), prev: ['old'] });
     deps.contracts = contracts;
-    deps.client = { readContract: async (a: { functionName: string }) => { if (a.functionName === 'isRevoked') return false; throw revert(a.functionName); }, verifyMessage: async () => false } as never;
+    deps.client = { readContract: async (a: { functionName: string }) => { if (a.functionName === 'isRevoked') return false; throw revert(a.functionName); }, getCode: async () => undefined } as never;
     expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'withdrawn' });
     expect(log.deleted).toEqual(['old']);
   });
@@ -222,14 +223,18 @@ describe('a verification RPC outage is unknown, never invalid, and never disclos
   it('session-leaf release: a live, unrevoked leaf the validator accepts is projected', async () => {
     const { deps } = harness({ file: await leafSignedFile() });
     deps.contracts = contracts;
-    deps.client = { readContract: async (a: { functionName: string }) => a.functionName === 'isValidSig', verifyMessage: async () => false } as never;
+    deps.client = { readContract: async (a: { functionName: string }) => a.functionName === 'isValidSig', getCode: async () => undefined } as never;
     expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'projected' });
   });
 
-  it('ERC-1271 release: verifyMessage folds an outage into "false" — the owner cannot be asked, so it is skipped, not withdrawn', async () => {
+  const CONTRACT_CODE = '0x60806040' as Hex;
+  // EIP-7702 delegation designator (0xef0100 ‖ address): an EOA whose code was pointed at someone else's contract.
+  const DESIGNATOR = ('0xef0100' + 'ab'.repeat(20)) as Hex;
+
+  it('ERC-1271 release: the owner contract cannot be asked (an outage on the read) — skipped, not withdrawn', async () => {
     const file = await releasedFile();
     const { deps, log } = harness({ file, prev: ['keep'] });
-    deps.client = { verifyMessage: async () => false, readContract: async () => { throw outage(); } } as never;
+    deps.client = { getCode: async () => CONTRACT_CODE, readContract: async () => { throw outage(); } } as never;
     const r = await projectShelfEntry(deps, hint);
     expect(r.status).toBe('skipped');
     expect(JSON.stringify(r)).not.toContain(TOKEN);
@@ -239,8 +244,35 @@ describe('a verification RPC outage is unknown, never invalid, and never disclos
 
   it('ERC-1271 release: an owner that refuses the signature (a revert) is withdrawn', async () => {
     const { deps, log } = harness({ file: await releasedFile(), prev: ['old'] });
-    deps.client = { verifyMessage: async () => false, readContract: async () => { throw revert('isValidSignature'); } } as never;
+    deps.client = { getCode: async () => CONTRACT_CODE, readContract: async () => { throw revert('isValidSignature'); } } as never;
     expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'withdrawn' });
+    expect(log.deleted).toEqual(['old']);
+  });
+
+  it('ERC-1271 release: the code read itself fails — skipped (the class could not be read), nothing withdrawn', async () => {
+    const { deps, log } = harness({ file: await releasedFile(), prev: ['keep'] });
+    deps.client = { getCode: async () => { throw outage(); }, readContract: async () => true } as never;
+    expect((await projectShelfEntry(deps, hint)).status).toBe('skipped');
+    expect(log.deleted).toEqual([]);
+  });
+
+  it('an EIP-7702 designator owner is judged by ECDSA only: its own signature projects, and ERC-1271 is never asked', async () => {
+    const { deps } = harness({ file: await releasedFile() });
+    let asked = 0;
+    deps.client = { getCode: async () => DESIGNATOR, readContract: async () => { asked += 1; return '0x1626ba7e'; } } as never;
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'projected' });
+    expect(asked).toBe(0);
+  });
+
+  it('twin: a release signed by another key is withdrawn although the designator\'s attached code would say yes', async () => {
+    const stranger = privateKeyToAccount('0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba');
+    const file = await releasedFile();
+    file.release!.signature = await stranger.signMessage({ message: { raw: file.release!.releaseId as Hex } });
+    const { deps, log } = harness({ file, prev: ['old'] });
+    let asked = 0;
+    deps.client = { getCode: async () => DESIGNATOR, readContract: async () => { asked += 1; return '0x1626ba7e'; } } as never;
+    expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'withdrawn' });
+    expect(asked).toBe(0);
     expect(log.deleted).toEqual(['old']);
   });
 });
