@@ -30,8 +30,8 @@
     "@ap-town/town-model": "workspace:*",
     "hono": "4.13.0",
     "viem": "2.52.2",
-    "@agenticprimitives/chain-state": "0.0.0-alpha.5",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.7"
+    "@agenticprimitives/chain-state": "0.0.0-alpha.6",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8"
   },
   "devDependencies": {
     "@types/node": "22.19.19",

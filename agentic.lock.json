@@ -1,7 +1,7 @@
 {
   "lockVersion": 1,
   "packages": {
-    "@agenticprimitives/devkit": "0.0.0-alpha.38",
+    "@agenticprimitives/devkit": "0.0.0-alpha.39",
     "@agenticprimitives/evaluation": "0.0.0-alpha.13",
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
@@ -19,14 +19,14 @@
     "@agenticprimitives/connect-auth": "1.0.0-alpha.50",
     "@agenticprimitives/connect-client": "1.0.0-alpha.40",
     "@agenticprimitives/content-primitives": "1.0.0-alpha.44",
-    "@agenticprimitives/harness": "0.0.0-alpha.34",
+    "@agenticprimitives/harness": "0.0.0-alpha.35",
     "@agenticprimitives/key-custody": "1.0.0-alpha.50",
-    "@agenticprimitives/model-gateway": "0.0.0-alpha.23",
+    "@agenticprimitives/model-gateway": "0.0.0-alpha.24",
     "@agenticprimitives/orchestration-anthropic": "0.0.0-alpha.16",
     "@agenticprimitives/orchestration-openai-compat": "0.0.0-alpha.17",
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.47",
-    "@agenticprimitives/chain-state": "0.0.0-alpha.5",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.7"
+    "@agenticprimitives/chain-state": "0.0.0-alpha.6",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8"
   },
   "rules": {
     "coordination-vs-orchestration": "sha256:f2754939240133643e020043fac5b7e97b2ca250e0824771d19ca578976defd6",
@@ -42,7 +42,7 @@
     "vault-is-the-record-apps-hold-references": "sha256:e6a6e859a16071dff5c30a7b7dc2d4cb0b8307e19dc416387cf181084236e685",
     "vault-records-are-ontology-shaped": "sha256:6a739d1a10d5b62e4ab5ed910fdccc67b9c024dd519c9c3e1fea916b3899a90b"
   },
-  "devkit": "0.0.0-alpha.38",
+  "devkit": "0.0.0-alpha.39",
   "template": {
     "name": "product-repo",
     "revision": "2026-09-16.1"

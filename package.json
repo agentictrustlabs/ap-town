@@ -34,7 +34,7 @@
   "devDependencies": {
     "@ap-town/redact": "workspace:*",
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
-    "@agenticprimitives/devkit": "0.0.0-alpha.38",
+    "@agenticprimitives/devkit": "0.0.0-alpha.39",
     "@agenticprimitives/evaluation": "0.0.0-alpha.13",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
     "typescript": "5.7.3",
@@ -51,8 +51,8 @@
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
     "viem": "2.52.2",
     "@agenticprimitives/types": "1.0.0-alpha.50",
-    "@agenticprimitives/chain-state": "0.0.0-alpha.5",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.7"
+    "@agenticprimitives/chain-state": "0.0.0-alpha.6",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8"
   },
   "pnpm": {
     "overrides": {
