@@ -15,6 +15,7 @@ import {
   cardContentDigest, signedCardContentDigest, importVerificationKey, jwkThumbprint, verifyA2ACardSignatures,
   decodeProtectedHeader, verifySmartAgentCardBinding, generateA2ACardSigningKey,
 } from '@agenticprimitives/agent-profile/a2a';
+import { readFileSync } from 'node:fs';
 import { createPublicClient, http } from 'viem';
 import { createClassifiedHashVerifier } from '@agenticprimitives/chain-state-viem';
 import { redactScript, clip } from '@ap-town/redact';
@@ -83,6 +84,28 @@ const agent = bound.verifyingContract.toLowerCase() as Address;
 const v = await verifySmartAgentCardBinding({ binding: bound.binding as never, chainId: bound.chainId, verifyingContract: agent, signature: bound.signature as Hex }, { erc1271Verifier });
 if (!v.ok) bad(`the agent's account does not accept the binding: ${v.reason}`);
 else ok(`the agent's own account accepts the binding (${agent}, ERC-1271, chain ${bound.chainId})`);
+// With a release supplied, verify the operator's expected identity independently of the served card.
+const releaseFile = arg('release');
+if (releaseFile) {
+  const release = JSON.parse(readFileSync(releaseFile, 'utf8'));
+  const pinned = release.smartAgentBinding;
+  if (release.origin !== origin || bound.binding.cardUri !== origin + '/.well-known/agent-card.json'
+      || pinned.verifyingContract.toLowerCase() !== agent
+      || pinned.binding.signedCardDigest !== signedDigest || pinned.chainId !== bound.chainId
+      || await pub.getChainId() !== pinned.chainId) bad('origin, chain, agent or card differs from the declared release');
+  else ok('origin, RPC chain, agent and signed digest match the declared release');
+
+  const start = Number(bound.binding.validFrom);
+  const end = Number(bound.binding.validUntil);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start <= 0 || end <= start) bad('card binding lacks a finite validity window');
+  else {
+    const input = { binding: bound.binding as never, chainId: bound.chainId, verifyingContract: agent, signature: bound.signature as Hex };
+    const before = await verifySmartAgentCardBinding(input, { erc1271Verifier, now: start - 1 });
+    const after = await verifySmartAgentCardBinding(input, { erc1271Verifier, now: end + 1 });
+    if (before.ok || before.reason !== 'not_yet_valid' || after.ok || after.reason !== 'expired') bad('binding validity window was not enforced');
+    else ok('the verifier refuses the published binding before issuance and after expiry');
+  }
+}
 // REFUSAL, and it has to reach the CHAIN to mean anything. Pointing the same binding at another agent is refused
 // by a shape check (`agent_mismatch`) before any read happens, which proves the verifier's bookkeeping and not the
 // chain's judgement. So the twin also rewrites `canonicalAgentId` to that other agent: now the shape agrees, the
