@@ -71,6 +71,7 @@ export function checkWorker(toml, env, app) {
   if (app === 'chain-gateway') checkGateway(defaults, env ? [environments[env]] : Object.values(environments));
   if (env) inspect(environments[env], visitor ? target : undefined);
   else for (const worker of Object.values(environments)) inspect(worker);
+  return env ? environments[env] : undefined;
 }
 
 // The uploader reads literal NAME=value lines. Wrangler also supports a JSON string map.

@@ -97,3 +97,21 @@ curl -s "$GW/?k=$TOKEN" -H 'content-type: application/json' \
 
 The Base Sepolia demo stack (`scripts/deploy-cloudflare.ts`) does not include this Worker — it
 fronts private chains only.
+
+### Preflight before switching traffic
+
+Use the same Cloudflare account as Wrangler. Set `CLOUDFLARE_ACCOUNT_ID`,
+`ORIGIN_SERVICE_TOKEN_ID` (the reviewed token's UUID) and a separate
+`ORIGIN_ACCESS_READ_TOKEN` for account Access applications/policies and
+Worker metadata in the local operator environment. Do not put them in
+TOML or in a command argument. From this folder run
+`node ../../scripts/check-origin-access.mjs "$WRANGLER_ENV"`. A real
+`pnpm run deploy` repeats the check. A dry build stays offline.
+
+Use a dedicated exact hostname and one Service Auth policy including
+only that token. A missing pair of secret names, additional policy,
+unreadable result or multiple pages blocks deployment. This checks
+metadata only. The host operator must verify the pair is valid, the
+correct application covers all destinations and paths, and listeners
+are private. Keep the current gateway available until the replacement
+is verified. Preserve existing KV and Durable Object bindings.

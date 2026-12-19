@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { checkOriginAccess } from './check-origin-access.mjs';
 import { checkSecrets, checkWorker } from './check-worker.mjs';
 
 export function planDeploy(argv, toml, app, readSecrets) {
@@ -38,7 +39,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const read = (file) => readFileSync(file, 'utf8');
   const plan = planDeploy(process.argv.slice(2), read('wrangler.toml'), basename(process.cwd()), read);
   if (plan.error) { console.error('refusing to deploy: ' + plan.error); process.exit(2); }
+  if (basename(process.cwd()) === 'chain-gateway' && !plan.args.includes('--dry-run')) {
+    try { await checkOriginAccess(checkWorker(read('wrangler.toml'), plan.env, 'chain-gateway')); }
+    catch { console.error('refusing gateway upload: verify Worker secret names and Access Service Auth policy'); process.exit(2); }
+  }
+  const { ORIGIN_ACCESS_READ_TOKEN, ...childEnv } = process.env;
   console.log('wrangler deploy --env ' + plan.env);
-  const r = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', 'wrangler.toml', ...plan.args], { stdio: 'inherit' });
+  const r = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', 'wrangler.toml', ...plan.args], { stdio: 'inherit', env: childEnv });
   process.exit(r.status ?? 1);
 }

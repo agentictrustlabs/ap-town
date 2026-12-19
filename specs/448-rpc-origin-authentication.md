@@ -19,3 +19,14 @@ owns the node, network, tunnel and Access policy.
    mocked HTTP. Do not contact any origin. A healthy Worker only confirms the
    local configuration. Keep H-21 open until the host operator verifies the
    Access policy, network isolation and effective restrictions on each origin.
+
+## Deployment preflight
+
+Before the supported wrapper uploads a named gateway, check the configured
+Worker's secret names and the origin's account-level Access policy against
+provider metadata. Require an exact self-hosted application and a single
+Service Auth policy restricted to the operator's reviewed service token ID.
+Stop on missing permissions, ambiguous results, unsupported policies, or
+partial configuration. Dry builds and tests use no account. Never print a
+credential or contact an origin. The network operator still verifies the
+token pair, host isolation, and absence of alternate ingress before cutover.

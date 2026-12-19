@@ -110,3 +110,28 @@ test('a rejected upload cannot partially write the first secret', (t) => {
   assert.match(run.stderr, /forbidden demo/);
   assert.doesNotMatch(run.stdout + run.stderr, /sentinel|unexpected-upload/);
 });
+
+test('gateway deployment requires both Worker secrets and one reviewed Service Auth policy', async () => {
+  const { checkOriginAccess } = await import('../scripts/check-origin-access.mjs');
+  const id = '11111111-1111-1111-1111-111111111111';
+  const env = { CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), ORIGIN_ACCESS_READ_TOKEN: 'mock', ORIGIN_SERVICE_TOKEN_ID: id };
+  const worker = { name: 'example', vars: { ORIGIN_AUTH: 'cloudflare-access', ORIGIN: 'https://origin.example' } };
+  const bindings = ['ORIGIN_CLIENT_SECRET','ORIGIN_CLIENT_ID'].map(name => ({ name, type: 'secret_text' }));
+  const app = { domain: 'origin.example', type: 'self_hosted', id };
+  const policy = { decision: 'non_identity', include: [{ service_token: { token_id: id } }] };
+  const run = (rows, page) => checkOriginAccess(worker, env, async (url, opts) => {
+    assert.equal(new URL(url).hostname, 'api.cloudflare.com');
+    assert.equal(opts.redirect, 'error');
+    return { ok: true, json: async () => ({ success: true, result: rows.shift(), result_info: page }) };
+  });
+  await run([bindings, [app], [policy]]);
+  for (const rows of [[bindings.slice(1)], [bindings, []], [bindings, [app, app]],
+    [bindings, [{ ...app, domain: 'origin.example/private' }]], [bindings, [app], [policy, {decision:'bypass'}]],
+    [bindings, [app], [{ ...policy, decision:'allow' }]],
+    [bindings, [app], [{ ...policy, include:[{ everyone:{} }] }]],
+    [bindings, [app], [{ ...policy, include:[{service_token:{token_id:'other'}}] }]]]) {
+    await assert.rejects(run(rows), /gateway not ready/);
+  }
+  await assert.rejects(run([bindings], { total_count: 1000 }), /gateway not ready/);
+  await assert.rejects(checkOriginAccess(worker, {}, () => assert.fail()), /gateway not ready/);
+});
