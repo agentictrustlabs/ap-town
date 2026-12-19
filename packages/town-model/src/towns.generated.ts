@@ -206,6 +206,7 @@ export const TOWNS: Readonly<Record<string, TownManifest>> = {
       },
       {
         "id": "test-one",
+        "status": "stopped",
         "repo": "agentictrustlabs/ap-home",
         "home": "https://test-one-home.vercel.app",
         "edge": "https://test-one-edge.richardpedersen3.workers.dev",
