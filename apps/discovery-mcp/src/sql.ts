@@ -9,7 +9,7 @@ import { AGENT_COLUMNS, AGENT_INTEGER_COLUMNS, NS, P, RDF_TYPE, rows, type SqlCl
 import { parseCapabilityIds } from '@agenticprimitives/capability-claims';
 import { decodeDistribution } from './distribution.js';
 import {
-  AGENTS_PER_READ_MAX, InputBoundError, SEARCH_MAX_LIMIT, derivedTypeSlug,
+  AGENTS_PER_READ_MAX, InputBoundError, SEARCH_MAX_LIMIT, derivedTypeSlug, KIND_CLASS, agentTypeConcepts, checkedKindFilter, type KindFilter,
   type AgentResult, type AttestationResult, type Facets, type FacetCount, type NameListing, type OfferingResult, type RelationshipResult, type SearchPage,
 } from './graphdb.js';
 
@@ -83,6 +83,19 @@ export async function searchAgentsPage(db: SqlClient, q: string, limit = 25): Pr
   const f = searchFilter(q);
   // Over-fetch by ONE so truncation is detected rather than assumed.
   const found = await rows(db, `${AGENT_SELECT} WHERE ${f.where} ORDER BY name, iri LIMIT ?`, [...f.params, want + 1]);
+  const results = found.slice(0, want).map(agentResult);
+  return { results, truncated: found.length > want, limit: want, returned: results.length };
+}
+
+/** A listing by kind — the same rule and the same closed filter as the graph store's `listAgentsByKind`. */
+export async function listAgentsByKind(db: SqlClient, filter: KindFilter, limit = 100): Promise<SearchPage> {
+  const f = checkedKindFilter(filter);
+  const want = Math.min(Math.max(limit, 1), SEARCH_MAX_LIMIT);
+  const where: string[] = [], params: SqlValue[] = [];
+  if (f.kind) { where.push('kind = ?'); params.push(`${NS.ap}${KIND_CLASS[f.kind]}`); }
+  if (f.agentType) { where.push('agent_type IN (SELECT value FROM json_each(?))'); params.push(JSON.stringify(agentTypeConcepts(f.agentType).map((c) => `${NS.ap}${c}`))); }
+  if (f.tld) { where.push('tld = ?'); params.push(f.tld); }
+  const found = await rows(db, `${AGENT_SELECT} WHERE ${where.join(' AND ')} ORDER BY name, iri LIMIT ?`, [...params, want + 1]);
   const results = found.slice(0, want).map(agentResult);
   return { results, truncated: found.length > want, limit: want, returned: results.length };
 }

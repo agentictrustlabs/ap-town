@@ -91,6 +91,53 @@ describe('KB_STORE = "d1": the base reads need no graph database', () => {
   });
 });
 
+describe('a listing by kind is a filter over declared facts, from either store', () => {
+  const ORG = '0x' + 'cc'.repeat(20);
+  function withOrg() {
+    const kb = seeded();
+    kb.raw.exec(`
+      UPDATE agents SET kind = 'https://agenticprimitives.dev/ns/core#PersonAgent', agent_type = 'https://agenticprimitives.dev/ns/core#PersonType';
+      INSERT INTO agents (iri, sa, block, smart_agent, name, kind, agent_type, tld, search_text) VALUES ('urn:ap:agent:eip155:34348:${ORG}', '${ORG}', 10, '${ORG}', 'harvest.workspace', 'https://agenticprimitives.dev/ns/core#ServiceAgent', 'https://agenticprimitives.dev/ns/core#WorkspaceCoordinatorType', 'workspace', 'harvest.workspace');
+    `);
+    return { KB_STORE: 'd1', KB_DB: kb };
+  }
+
+  it('D1: lists by root kind, by derived type (the retired concept included) and by name root', async () => {
+    const env = withOrg();
+    const names = async (q: string) => (await json(await call(env, `/kinds?${q}`))).results.map((r: any) => r.name);
+    expect(await names('kind=person')).toEqual(['aaaa.me']);
+    expect(await names('kind=service')).toEqual(['harvest.workspace']);
+    expect(await names('agentType=workspace')).toEqual(['harvest.workspace']);
+    expect(await names('tld=.me')).toEqual(['aaaa.me']);
+    expect(await names('kind=org')).toEqual([]); // none of that kind — a true emptiness, not a word that matched nothing
+    expect(await names('kind=service&tld=me')).toEqual([]);
+    const page = await json(await call(env, '/kinds?kind=person&limit=1'));
+    expect(page).toMatchObject({ ok: true, returned: 1, truncated: false, filter: { kind: 'person' } });
+  });
+
+  it('refuses a listing with no filter or an unknown one — 400, never "everything" and never a query built from the text', async () => {
+    const env = withOrg();
+    for (const q of ['', 'kind=robot', 'agentType=wizard', 'tld=a%22%20b', 'kind=%7D%20UNION%20%7B']) {
+      const r = await call(env, `/kinds?${q}`);
+      expect(r.status, q).toBe(400);
+    }
+  });
+
+  it('graph store: the same filter becomes closed SPARQL patterns', async () => {
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (_u: unknown, init?: RequestInit) => { asked.push(decodeURIComponent(String(init?.body ?? _u)).replace(/\+/g, ' ')); return Response.json({ head: { vars: [] }, results: { bindings: [] } }); });
+    const env = { KB_STORE: 'graphdb', GRAPHDB_QUERY_URL: 'https://graphdb.example/repositories/kb' };
+    expect((await json(await call(env, '/kinds?kind=org&agentType=workspace&tld=org'))).results).toEqual([]);
+    const q = asked.join('\n');
+    expect(q).toContain('?a a ap:OrganizationAgent .');
+    expect(q).toContain('ap:WorkspaceType');
+    expect(q).toContain('ap:WorkspaceCoordinatorType');
+    expect(q).toContain('?a apnam:tld "org" .');
+    expect((await call(env, '/kinds?kind=robot')).status).toBe(400);
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('the store is declared, never guessed', () => {
   it('an undeclared store is an error on every read, even with both a database and a graph URL present', async () => {
     const r = await call({ KB_DB: seeded(), GRAPHDB_QUERY_URL: 'https://graphdb.example/repositories/kb' }, '/search?q=x');

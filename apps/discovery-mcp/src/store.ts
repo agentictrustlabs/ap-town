@@ -45,6 +45,7 @@ export class GraphQueriesNotServed extends Error {
 }
 
 export const searchAgentsPage = (env: Env, q: string, limit?: number) => storeKind(env) === 'd1' ? sql.searchAgentsPage(db(env), q, limit) : graph.searchAgentsPage(g(env), q, limit);
+export const listAgentsByKind = async (env: Env, filter: graph.KindFilter, limit?: number) => storeKind(env) === 'd1' ? sql.listAgentsByKind(db(env), filter, limit) : graph.listAgentsByKind(g(env), filter, limit);
 export const lookupAgents = (env: Env, agents: string[]) => storeKind(env) === 'd1' ? sql.lookupAgents(db(env), agents) : graph.lookupAgents(g(env), agents);
 export const getAgent = (env: Env, key: string) => storeKind(env) === 'd1' ? sql.getAgent(db(env), key) : graph.getAgent(g(env), key);
 export const getOfferings = (env: Env, key: string) => storeKind(env) === 'd1' ? sql.getOfferings(db(env), key) : graph.getOfferings(g(env), key);

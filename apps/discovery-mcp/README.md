@@ -15,7 +15,7 @@ Chain: **browser → demo-discovery-a2a → demo-discovery-mcp → the declared 
 GraphDB (`src/graphdb.ts`). `src/store.ts` is the only place that chooses, and it chooses by the declaration alone —
 an unset value, or a declared store whose binding is missing, is an error; the other store is never tried.
 
-Every base read answers in the same shape from either: `/search` `/lookup` `/names` `/agents` `/agent` `/offerings`
+Every base read answers in the same shape from either: `/search` `/kinds` `/lookup` `/names` `/agents` `/agent` `/offerings`
 `/trust` `/facets` `/custody`, and `/kb/retrieve` (the vector index, neither store). The graph-only surfaces —
 `/kb/query`, `/kb/construct`, `/kb/schema`, `/ontology/term`, `/ontology/shapes` — answer **501** on D1 with a
 reason that names itself. `/kb/export` (D1 only) pages the index out as N-Triples for a domain that wants its own
