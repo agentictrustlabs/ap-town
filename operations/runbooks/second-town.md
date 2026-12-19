@@ -76,6 +76,10 @@ own hosts stay on the ESTATE's zone: a town zone is not an estate zone.
 
 ## 4. The tunnel
 
+Before publishing a DNS route, complete the [gateway origin controls](../../apps/chain-gateway/README.md#protect-the-origin-before-deploying).
+Each town needs its own restricted Service Auth policy and Worker secret pair. Review
+the active ingress rules and preserve private evidence that only gateway access works.
+
 **⚠ Find out how the tunnel is managed before touching it.** A *locally managed* tunnel keeps its ingress in
 `/etc/cloudflared/config.yml` on the VM; a *remotely managed* one keeps it in the dashboard and shows "No routes"
 locally. The two towns' tunnels may differ — ours do.

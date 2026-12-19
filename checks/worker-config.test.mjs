@@ -48,6 +48,25 @@ test('checks all secret names before upload and refuses deployment overrides in 
   }
 });
 
+test('every named chain gateway requires an HTTPS origin protected by Access', () => {
+  const app = 'chain-gateway';
+  const gateway = base + 'ORIGIN = "https://node.invalid/"\nORIGIN_AUTH = "cloudflare-access"\n';
+  assert.equal(planDeploy(args, gateway, app).env, 'candidate');
+  for (const config of [base, gateway.replace('cloudflare-access', 'loopback'), gateway.replace('https:', 'http:'),
+    gateway.replace('node.invalid', 'localhost'), gateway.replace('node.invalid', 'descriptor@node.invalid'),
+    gateway + 'ORIGIN_CLIENT_ID = "sentinel"',
+    '[vars]\nORIGIN_CLIENT_SECRET = "sentinel"\n' + gateway]) {
+    const { error } = planDeploy(args, config, app);
+    assert.ok(error);
+    assert.doesNotMatch(error, /sentinel|descriptor|node.invalid/);
+  }
+  assert.throws(() => checkWorker(gateway + '[env.other.vars]\n', undefined, app));
+  for (const text of ['ORIGIN=sentinel', '{"ORIGIN_AUTH":"loopback"}']) {
+    assert.ok(planDeploy([...args, '--secrets-file', 'fixture'], gateway, app, () => text).error);
+  }
+  checkSecrets('ORIGIN_CLIENT_ID=test-id\nORIGIN_CLIENT_SECRET=test-secret', true, app);
+});
+
 test('the release template, all present TOMLs and all deploy aliases use the same checks', () => {
   checkReleaseWorkers();
   for (const app of readdirSync('apps', { withFileTypes: true })) {

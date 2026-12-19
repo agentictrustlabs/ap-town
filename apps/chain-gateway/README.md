@@ -41,11 +41,36 @@ wrangler kv key delete --binding TOKENS --env <env> "$KEY"            # revoke
   2 s; `pending` never. Errors and `null` results are never cached (receipt polls stay live).
 - `ESTIMATE_GAS_CAP` (hex) is injected into `eth_estimateGas` calls that set no `gas`; empty = never.
 - CORS reflects `Origin` — auth is the token, never a cookie.
-- `ORIGIN_CLIENT_ID` / `ORIGIN_CLIENT_SECRET` (secrets, optional): when both are set, every request to
-  `ORIGIN` carries them as `CF-Access-Client-Id` / `CF-Access-Client-Secret`. Set them when the origin
-  is published on a hostname behind Cloudflare Access (or any front that checks the same pair);
-  leave them unset for a VNet-private origin. TOKENS says who may use the chain; this pair says the
-  request really came from the gateway.
+
+## Protect the origin before deploying
+
+The gateway checks app tokens. The hosting operator must independently restrict access
+to the node. Sending credentials from the Worker alone leaves a public origin exposed.
+
+1. Confirm who manages each tunnel. Review the active local or dashboard ingress rules,
+   DNS aliases, listener bindings and firewall rules. Keep the node behind the tunnel
+   and close direct public access to its RPC listeners. Account for every alternate
+   route. See [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/).
+2. Protect the whole origin hostname with Cloudflare Access. Give this gateway its
+   own service token per environment. Restrict the Service Auth policy to that token.
+   Remove overlapping bypass rules and broader access grants. Review path-specific
+   applications and alternate hostnames. See [Access service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/).
+3. Set `ORIGIN_AUTH = "cloudflare-access"` and the bare HTTPS `ORIGIN` in the named
+   environment. Store `ORIGIN_CLIENT_ID` and `ORIGIN_CLIENT_SECRET` as Worker secrets.
+   Coordinate the Access policy and gateway rollout during a controlled cutover.
+   Never put the pair in vars or client requests. The gateway sends both Access headers
+   on each upstream request and refuses [redirects](https://developers.cloudflare.com/workers/runtime-apis/request/).
+   Missing credentials return HTTP 503 even for cached RPC queries. A healthy endpoint
+   only indicates local readiness.
+4. Keep private evidence for **each** environment of the applied Access policy and
+   active network restrictions, a denied direct request, a successful authorized
+   gateway read and a denied unauthenticated gateway read. Include the deployment
+   revision, time, reviewer and token expiry. Keep values and request headers out
+   of that record. Repeat after rotation or route changes. If access is unclear,
+   keep the origin restricted and the rollout on hold.
+
+Local development can explicitly select `ORIGIN_AUTH = "loopback"` for an HTTP loopback
+address with both secrets unset. Named deployments refuse that mode.
 
 ## Environments and deploy
 

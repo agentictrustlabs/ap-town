@@ -2,7 +2,7 @@
 // Parse TOML structurally: dotted/quoted keys, inline tables and comments matter.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const normalized = (key) => key.replace(/[^a-z0-9]/gi, '').toUpperCase();
@@ -30,6 +30,24 @@ function inspect(table, visitorVars) {
   }
 }
 
+// A named gateway is always remote. No named Worker may select the local test mode.
+function checkGateway(defaults, workers) {
+  for (const { vars } of [defaults, ...workers]) {
+    if (Object.keys(vars ?? {}).some(name => ['ORIGINCLIENTID', 'ORIGINCLIENTSECRET'].includes(normalized(name)))) {
+      throw new Error('gateway credentials belong in Worker secrets');
+    }
+  }
+  for (const { vars } of workers) {
+    let url;
+    try { url = new URL(vars?.ORIGIN); } catch { throw new Error('gateway needs an HTTPS origin'); }
+    if (vars.ORIGIN_AUTH !== 'cloudflare-access' || url.protocol !== 'https:' ||
+        /^(?:127\.|\[::1\]$)|(?:^|\.)localhost\.?$/.test(url.hostname) ||
+        (vars.ORIGIN !== url.origin && vars.ORIGIN !== url.origin + '/')) {
+      throw new Error('gateway requires cloudflare-access and a bare HTTPS origin');
+    }
+  }
+}
+
 export function checkWorker(toml, env, app) {
   const parse = spawnSync('python3', ['-I', '-S', '-c',
     'import json,sys,tomllib; print(json.dumps(tomllib.loads(sys.stdin.read()), default=str, allow_nan=False))'],
@@ -50,13 +68,14 @@ export function checkWorker(toml, env, app) {
     && typeof target.DEMO_CONNECT === 'string' && target.DEMO_CONNECT.trim().length > 0
     && !/(^|[-_])(prod|production|live)($|[-_])/i.test(env);
   inspect(defaults);
+  if (app === 'chain-gateway') checkGateway(defaults, env ? [environments[env]] : Object.values(environments));
   if (env) inspect(environments[env], visitor ? target : undefined);
   else for (const worker of Object.values(environments)) inspect(worker);
 }
 
 // The uploader reads literal NAME=value lines. Wrangler also supports a JSON string map.
 // Check the entire input before the first put, including names after valid ones.
-export function checkSecrets(text, linesOnly = false) {
+export function checkSecrets(text, linesOnly = false, app) {
   const invalid = new Error('invalid secret file or forbidden demo/deployment binding');
   let names;
   if (!linesOnly && text.trimStart().startsWith('{')) {
@@ -69,6 +88,7 @@ export function checkSecrets(text, linesOnly = false) {
       .map((line) => /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(line)?.[1] ?? '');
   }
   for (const name of names) {
+    if (app === 'chain-gateway' && ['ORIGIN', 'ORIGINAUTH'].includes(normalized(name))) throw invalid;
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || demo(name) || normalized(name) === 'TOWNDEPLOYMENT') throw invalid;
   }
 }
@@ -84,7 +104,7 @@ export function checkReleaseWorkers(root = '.') {
     if (existsSync(file)) files.push(file);
   }
   for (const file of files) {
-    try { checkWorker(readFileSync(file, 'utf8')); }
+    try { checkWorker(readFileSync(file, 'utf8'), undefined, basename(dirname(file))); }
     catch (error) { throw new Error(file + ': ' + error.message); }
   }
 }
@@ -96,7 +116,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     else {
       if (!['--secrets', '--target'].includes(mode) || !env) throw new Error('explicit environment required');
       checkWorker(readFileSync('wrangler.toml', 'utf8'), env, basename(process.cwd()));
-      if (mode === '--secrets') checkSecrets(readFileSync('.secrets.' + env, 'utf8'), true);
+      if (mode === '--secrets') checkSecrets(readFileSync('.secrets.' + env, 'utf8'), true, basename(process.cwd()));
     }
   } catch (error) {
     console.error('Worker check failed: ' + error.message);

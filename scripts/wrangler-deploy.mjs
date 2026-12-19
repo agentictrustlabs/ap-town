@@ -27,7 +27,7 @@ export function planDeploy(argv, toml, app, readSecrets) {
   try { checkWorker(toml, env, app); }
   catch (error) { return { error: error.message }; }
   if (secrets) {
-    try { checkSecrets(readSecrets(secrets)); }
+    try { checkSecrets(readSecrets(secrets), false, app); }
     catch { return { error: 'unreadable, invalid or unsafe secret file' }; }
   }
   return { env, args };

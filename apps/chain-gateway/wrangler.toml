@@ -17,6 +17,8 @@ main = "src/index.ts"
 compatibility_date = "2026-06-01"
 
 [vars]
+# Local dev only. ORIGIN_CLIENT_ID and ORIGIN_CLIENT_SECRET are per-environment Worker secrets.
+ORIGIN_AUTH = "loopback"
 ORIGIN = ""
 ESTIMATE_GAS_CAP = ""
 
@@ -54,6 +56,7 @@ pattern = "rpc.faithnet.io"
 custom_domain = true
 
 [env.faithnet.vars]
+ORIGIN_AUTH = "cloudflare-access"
 ORIGIN = "https://faithchain-rpc.agentkg.io"
 ESTIMATE_GAS_CAP = "0x2dc6c0"
 CHAIN_GENERATION = "1"
@@ -98,6 +101,7 @@ pattern = "hopechain-rpc-gateway.agentkg.io"
 custom_domain = true
 
 [env.hopenet.vars]
+ORIGIN_AUTH = "cloudflare-access"
 ORIGIN = "https://hopechain-rpc.agentkg.io"
 ESTIMATE_GAS_CAP = "0x2dc6c0"
 CHAIN_GENERATION = "3"   # deployments-hopechain.json contractsGeneration (W4, 2026-10-15)
