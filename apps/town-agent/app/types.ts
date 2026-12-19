@@ -5,6 +5,8 @@ export type { ServiceView };
 
 export interface EstateSummary {
   id: string; home: string; edge: string; a2a: string; nameRoots: string[]; repo: string;
+  /** `stopped`: turned off by its operator. Still an estate of this town; the overview and the street leave it out. */
+  status?: 'stopped';
   /** The estate's own name on the chain (`<label>.estate`) — the agent that IS this estate. Stable; the URL moves. */
   estateName?: string;
   /** The DNS zone this estate serves its agents' cards under; absent = its agents are reached through its edge by name. */

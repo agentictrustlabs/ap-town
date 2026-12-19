@@ -61,6 +61,7 @@ export function townSummary(town: TownManifest) {
     estates: town.estates.map((e) => ({
       id: e.id, home: e.home, edge: e.edge, a2a: e.a2a, nameRoots: e.nameRoots, repo: e.repo,
       ...(e.estateName ? { estateName: e.estateName } : {}),
+      ...(e.status ? { status: e.status } : {}),
       ...(e.agentZone ? { agentZone: e.agentZone } : {}),
     })),
     // Spec 437 I4 — account ids and labels only; the tokens are the Worker's secrets.

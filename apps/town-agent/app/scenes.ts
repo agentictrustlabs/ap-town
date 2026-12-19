@@ -25,7 +25,9 @@ export function townScene(t: TownData): TownSceneV1 {
   // estate's PLACED residents (the registry's roster, each agent put here by its own endpoint against the manifest's
   // hosts) — people first, then the rest — never a sample of names on a root, which belongs to no estate in
   // particular and to no town whose names are rooted elsewhere.
-  for (const e of t.estates) {
+  // A stopped estate is still the town's, but nobody is home: the street does not draw it.
+  const running = t.estates.filter((e) => e.status !== 'stopped');
+  for (const e of running) {
     const placed = t.residents?.[e.id]?.agents ?? [];
     const kindOf = (a: { kind?: string | null; agentType?: string | null; tld?: string | null }): PlaceKind => {
       const k = (a.tld && isPlaceKind(a.tld)) ? a.tld : a.kind === 'PersonAgent' || a.agentType === 'person' ? 'person' : a.kind === 'OrganizationAgent' || a.agentType === 'org' ? 'org' : a.kind === 'ServiceAgent' || a.agentType === 'service' ? 'service' : 'legacy';
@@ -47,7 +49,7 @@ export function townScene(t: TownData): TownSceneV1 {
   const c = street(commons.map(servicePlace), { cols: Math.min(6, Math.max(3, Math.ceil(commons.length / 2))), tone: PLACE_SHAPES.registry.tone, label: 'the commons', ox, oy: 0 });
   parts.push(c);
   if (apps.length) parts.push(street(apps.map(servicePlace), { cols: Math.max(3, apps.length), tone: PLACE_SHAPES.household.tone, label: 'applications', ox: ox + c.w + 2, oy: 0 }));
-  return town(parts, `The ${t.town} town: ${t.estates.length} estate(s), ${commons.length} shared service(s), ${apps.length} application(s). Lit windows are services that answered their probe.`);
+  return town(parts, `The ${t.town} town: ${running.length} estate(s), ${commons.length} shared service(s), ${apps.length} application(s). Lit windows are services that answered their probe.`);
 }
 
 export function glyphScene(kind: PlaceKind, on = true): TownSceneV1 {

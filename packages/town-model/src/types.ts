@@ -77,6 +77,13 @@ export interface TownMcpServer {
 /** An estate is a resident of the town: a Home, its edge and runtime, on this chain. It is never deployed from here. */
 export interface TownEstate {
   id: string;
+  /**
+   * `stopped`: the estate's operator has turned it off. Its Home is paused and its services have no public address.
+   * It is still an estate of this town (its name and its agents are on the chain, its row and lanes stay), so
+   * nothing that reads the list for routing changes. A DISPLAY decides what to do with it: the portal's street and
+   * estate count leave it out and say how many are stopped. Absent means running.
+   */
+  status?: 'stopped';
   repo: string;
   home: string;
   edge: string;
