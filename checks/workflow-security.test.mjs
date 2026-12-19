@@ -1,4 +1,5 @@
 // Private maintainer checkout. No dependency install, provider calls or deployment needed.
+import '../scripts/check-evaluation-install.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';

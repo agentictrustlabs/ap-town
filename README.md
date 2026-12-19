@@ -1,9 +1,9 @@
 # ap-town
 
-> **Private review build.** The frozen lock requires a private evaluation package. Keep this
-> candidate off public registries and live networks. A public installation requires approved
-> replacement packages and operator-owned configuration.
-
+> **Private release candidate.** Use `pnpm install --frozen-lockfile --ignore-scripts`.
+> The developer kit declares an optional evaluation peer. Leave it uninstalled. This checkout
+> requires no private evaluator and excludes its CLI commands. Keep the candidate off public
+> registries and live networks pending release review and operator configuration.
 
 > The **[Agentic Primitives Foundation](GOVERNANCE.md)** stewards this project.
 > Original software is available under the [MIT License](LICENSE).

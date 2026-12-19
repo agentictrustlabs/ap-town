@@ -38,13 +38,14 @@ public addresses. Context vault binding requires an explicit operator-supplied c
 
 No new capability or code import. The town uses its existing verified Home token and manifest checks.
 
-## Private dependency review
+## Evaluator exclusion
 
-The isolated release candidate pins an exact private evaluation build through the developer kit.
-The old scorer must not resolve through the CLI, application, or any transitive package. Reinstall
-with the frozen lock and verify the resolved versions. Keep this build and its source archive private.
-An approved public replacement and refreshed lock, notices, integration tests and deployment review
-are required before distribution. Never fall back to the historical version on an install failure.
+Keep the candidate private until release review. A normal frozen install uses public packages
+and must exclude the evaluator, including historical builds and private review archives.
+The locked developer kit may advertise a peer only with optional metadata. Reject a pin,
+alias, resolution, snapshot or accessible installation, including in the kit's own context.
+Run the check before CI installation and again with installed dependencies. Exercise a clean
+frozen install and update the dependency notice digest when the lock changes.
 
 The snapshot omits operator Worker configuration. Start with `wrangler.example.toml` and provide
 your own bindings, routes, migrations, environment values and accounts. Treat any demonstration
