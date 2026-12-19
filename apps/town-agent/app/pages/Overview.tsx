@@ -13,13 +13,16 @@ export function Overview({ t }: { t: TownData }): ReactNode {
   const up = t.services.filter((s) => s.signals.healthy === 'up' || s.signals.healthy === 'self').length;
   const probed = t.services.filter((s) => s.signals.healthy !== 'unobserved').length;
   const down = t.services.filter((s) => s.signals.healthy === 'down').length;
-  const estateWord = t.estates.length === 1 ? 'estate' : 'estates';
+  // A stopped estate stays on the town's list; this page shows the ones that are running and says how many are not.
+  const running = t.estates.filter((e) => e.status !== 'stopped');
+  const stopped = t.estates.length - running.length;
+  const estateWord = running.length === 1 ? 'estate' : 'estates';
   return (
     <>
       <section className="hero">
         <h1>The {t.town} town.</h1>
         <p className="lede">
-          One chain ({t.chain.id}), the {t.estates.length === 1 ? 'estate' : `${t.estates.length} estates`} on it, and the services they
+          One chain ({t.chain.id}), the {running.length === 1 ? 'estate' : `${running.length} estates`} on it, and the services they
           share: names, the registry, the public graph, skills, key custody. Shared by all, owned by none. Nothing in a town grants anything.
         </p>
         {/* How the town is doing, before a word of it is read. Each figure is shown again in full below. */}
@@ -30,7 +33,7 @@ export function Overview({ t }: { t: TownData }): ReactNode {
               ? { label: 'Answering now', value: `${up} of ${probed}`, sub: `${down} not answering`, tone: 'bad' as const }
               : { label: 'Answering now', value: `${up} of ${probed}`, sub: probed < t.services.length ? `${t.services.length - probed} not probed` : 'every probed service', tone: 'ok' as const },
             ...(t.names ? [{ label: 'Names', value: t.names.total, sub: `under ${t.names.roots.filter((r) => r.count > 0).length} endings` }] : []),
-            { label: estateWord[0]!.toUpperCase() + estateWord.slice(1), value: t.estates.length, sub: t.estates.map((e) => e.id).join(' · ') },
+            { label: estateWord[0]!.toUpperCase() + estateWord.slice(1), value: running.length, sub: running.map((e) => e.id).join(' · ') + (stopped ? ` · ${stopped} stopped` : '') },
           ]}
         />
       </section>
@@ -39,17 +42,17 @@ export function Overview({ t }: { t: TownData }): ReactNode {
         <Map
           scene={townScene(t)}
           height={540}
-          legend={`${t.estates.map((e) => `The ${e.id} estate`).join(', ')} — its Home, its gate and its people — with the commons at the end of the street and the applications beyond. Lit windows: the service answered its probe just now (${up} of ${probed}). Drag to look around and zoom in to read the names; press a building to open it.`}
+          legend={`${running.map((e) => `The ${e.id} estate`).join(', ')} — its Home, its gate and its people — with the commons at the end of the street and the applications beyond. Lit windows: the service answered its probe just now (${up} of ${probed}). Drag to look around and zoom in to read the names; press a building to open it.`}
         />
       </section>
 
       <section>
-        <SectionHead eyebrow="Who lives here" title={t.estates.length === 1 ? 'The estate' : 'Estates'} action={<Link href="/operations/estates">How each estate is doing →</Link>}>
+        <SectionHead eyebrow="Who lives here" title={running.length === 1 ? 'The estate' : 'Estates'} action={<Link href="/operations/estates">How each estate is doing →</Link>}>
           An estate is one Home, one gate and the people and agents under it, with its own name on the chain and its own
           agent that answers for it. The town lists it; the estate runs itself.
         </SectionHead>
         <div className="cards cards-roomy">
-          {t.estates.map((e) => {
+          {running.map((e) => {
             const agent = t.agents?.estates[e.id] ?? null;
             return (
             <Link key={e.id} href={`/estate/${e.id}`} className="card">

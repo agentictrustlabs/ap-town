@@ -149,6 +149,9 @@ estates:
   # On the town's accounts, on default hosts: no zone of its own, so its agents are reached through its edge by
   # name, and the town reaches its edge and runtime through the lanes below.
   - id: test-two
+    # Turned off by its operator (2026-12-19): Home paused, services without a public address. `ap-studio estate
+    # start test-two --run` turns it back on; remove this line when it is.
+    status: stopped
     repo: agentictrustlabs/ap-home
     home: https://test-two-home.vercel.app
     edge: https://test-two-edge.richardpedersen3.workers.dev
