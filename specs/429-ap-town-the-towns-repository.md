@@ -59,6 +59,9 @@ designed for more than one from day one: every list in the manifest is a list of
 | ap-discovery | `apps/demo-discovery` | `apps/discovery-web` | `demo-discovery-web-faithnet` | `discovery.faithnet.io` | The discovery explorer UI. Folded into `town-web` in R3 (§7). |
 | ap-home | `apps/rpc-gateway` | `apps/chain-gateway` | `faithchain-rpc-gateway` | `rpc.faithnet.io` | Chain access: per-app tokens (KV `TOKENS`), method allow-list, rate limit DO, gas-cap injection, in front of the Besu node. Chain-scoped by construction, deployed from an estate repo by accident of history. |
 
+> **Retired 2026-12-19 (owner's word).** The Base Sepolia demo town below no longer exists: `towns/base-sepolia` is
+> removed, its three Workers are deleted, and the discovery apps have no default environment. What follows is history.
+
 The ap-discovery default (non-faithnet) envs serve the Base Sepolia demos (`urn:ap:registry:impact-agents`). They come
 with the code as a second, demo town, `towns/base-sepolia/` (§3), so the code is not copied back into ap-demos.
 

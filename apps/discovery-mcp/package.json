@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: this app has no default environment (the Base Sepolia town is retired); set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec wrangler deploy --env \"$WRANGLER_ENV\" \"$@\"' --",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "deploy:faithnet": "wrangler deploy --env faithnet",
     "test": "vitest run"

@@ -15,7 +15,7 @@ migration tags exactly as they were (spec 429 D5).
 | `apps/chain-gateway` | faithnet | `faithchain-rpc-gateway` | **ap-town** | 2026-10-05 | ap-home `apps/rpc-gateway` |
 | `apps/town-agent` | faithnet | `faithchain-town-agent` (`town.faithnet.io` — the portal, its API, the agent) | **ap-town** | 2026-10-05 | new |
 | `apps/naming` | faithnet | `faithchain-naming` (`names.faithnet.io`) | **ap-town** | 2026-10-05 | new |
-| `apps/registry`, `discovery-mcp`, `discovery-indexer` | default (Base Sepolia demo town) | `demo-discovery-a2a`, `-mcp`, `-indexer` | **ap-town** | 2026-10-05 | ap-discovery |
+| `apps/registry`, `discovery-mcp`, `discovery-indexer` | default (Base Sepolia demo town) | — | **retired 2026-12-19** (Workers `demo-discovery-a2a`, `-mcp`, `-indexer` deleted; these apps have no default environment) | | |
 
 Not deployed from here (listed in `towns/faithchain/town.yaml`): the estate's Workers (ap-home), skills (skills),
 AKCS (faithkms), Game Night (pokernight), the field apps (engage).
