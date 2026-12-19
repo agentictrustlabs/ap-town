@@ -11,7 +11,8 @@
  *   2. provision that KEK, proving control of the owner over a freshness-bound challenge;
  *   3. sign a VaultKeyAuthorization — one non-subdelegable VAULT_KEY_USE caveat — and post it.
  *
- *   npx tsx scripts/bind-context-agent-vaults.mts
+ *   Set CUSTODIAN_PERSONA to a private, operator-controlled JSON file containing eoaPrivateKey.
+ *   pnpm exec tsx scripts/bind-context-agent-vaults.mts
  *
  * Idempotent: an agent already bound for `vault:*` is left alone.
  */
@@ -26,7 +27,19 @@ import { redactScript, addRedactionConfig, envFilePairs, clip } from '@ap-town/r
 redactScript();
 
 const MCP = process.env.VAULT_URL ?? 'https://mcp.faithnet.io';
-const PERSONA = process.env.CUSTODIAN_PERSONA ?? `${process.env.HOME}/skills/.personas/demo-admin.json`;
+const PERSONA = process.env.CUSTODIAN_PERSONA?.trim();
+if (!PERSONA) throw new Error('Set CUSTODIAN_PERSONA to an operator-supplied private credential file');
+let custodianKey: Hex;
+try {
+  const credential = JSON.parse(readFileSync(PERSONA, 'utf8'));
+  if (typeof credential?.eoaPrivateKey !== 'string' || !/^0x[0-9a-f]{64}$/i.test(credential.eoaPrivateKey)) {
+    throw new Error();
+  }
+  custodianKey = credential.eoaPrivateKey as Hex;
+} catch {
+  throw new Error('Invalid custodian credential file');
+}
+addRedactionConfig({ CUSTODIAN_PRIVATE_KEY: custodianKey });
 const envText = readFileSync('.env.ops.local', 'utf8');
 addRedactionConfig(envFilePairs(envText));
 const envLines = envText.split('\n');
@@ -39,8 +52,6 @@ const names = [...(cfg.town ? [cfg.town] : []), ...Object.values(cfg.estates ?? 
 if (!names.length) throw new Error('CONTEXT_AGENTS names no agent');
 
 const pub = createPublicClient({ transport: http(`https://rpc.faithnet.io?k=${envOf('CHAIN_APP_TOKEN_CHARTER')}`) });
-const custodianKey = JSON.parse(readFileSync(PERSONA, 'utf8')).eoaPrivateKey as Hex;
-addRedactionConfig({ CUSTODIAN_PRIVATE_KEY: custodianKey });
 const custodian = privateKeyToAccount(custodianKey);
 // EIP-191 over the digest — the rail a wallet signs on, and the one the agent's ERC-1271 accepts from a custodian.
 const sign = (digest: Hex): Promise<Hex> => custodian.signMessage({ message: { raw: digest } });

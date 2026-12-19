@@ -54,12 +54,10 @@ export function CostTab({ t, perf, window, onWindow }: { t: TownData; perf: Perf
           Every amount on this page is the operator&rsquo;s read. Status and what runs where are public and are on
           the <Link href="/operations/infra">Infra</Link> tab; money is not.
         </SectionHead>
-        <Empty title="Connect, and the amounts are here.">
-          <strong>Connect</strong> in the corner signs you in at your own Home; if this town&rsquo;s manifest lists
-          you as one of its operators, the amounts open with no secret to find. A shared token still works for
-          scripts — <span className="mono">TOWN_OPS_TOKEN</span> through <strong>Operator</strong> beside the tabs —
-          but a person should not have to paste one. Either way it unlocks a READ and grants nothing: the town acts
-          for nobody, and no amount here is anybody&rsquo;s Home.
+        <Empty title="Operator access required">
+          If this town lists your Smart Agent as an operator, sign in at your Home with <strong>Connect</strong>.
+          Demo sessions cannot read costs. The separate <strong>Operator</strong> control accepts a configured
+          operations token.
         </Empty>
       </section>
     );

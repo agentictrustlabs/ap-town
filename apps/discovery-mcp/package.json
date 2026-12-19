@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "@ap-town/discovery-mcp",
   "version": "0.0.1-alpha.6",
   "private": true,
@@ -6,9 +8,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "node ../../scripts/wrangler-deploy.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "deploy:faithnet": "wrangler deploy --env faithnet",
+    "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet",
     "test": "vitest run"
   },
   "dependencies": {

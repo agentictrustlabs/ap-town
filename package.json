@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "ap-town",
   "version": "0.0.0",
   "private": true,
@@ -9,11 +11,13 @@
     "pnpm": ">=9"
   },
   "scripts": {
+    "check:foundation": "node scripts/check-foundation.mjs",
     "doctor": "ap doctor",
     "doctor:rules": "ap doctor --rules",
-    "test": "pnpm -r test",
+    "test": "node --test checks/worker-config.test.mjs && pnpm -r test",
     "typecheck": "pnpm -r typecheck",
-    "build": "pnpm -r build",
+    "check:workers": "node scripts/check-worker.mjs",
+    "build": "pnpm check:workers && pnpm -r build",
     "check": "pnpm typecheck && pnpm test && pnpm check:town && pnpm gen:town --check && pnpm check:no-estate-binding && pnpm check:no-vector-over-vault && pnpm check:no-jsx-escapes && ap doctor && pnpm check:public-links",
     "conform:a2a": "ap conform a2a",
     "conform:mcp": "ap conform mcp",
@@ -35,7 +39,7 @@
     "@ap-town/redact": "workspace:*",
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
     "@agenticprimitives/devkit": "0.0.0-alpha.39",
-    "@agenticprimitives/evaluation": "0.0.0-alpha.13",
+    "@agenticprimitives/evaluation": "0.0.0-alpha.13.review.ha7afcca64c169d1a",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
     "typescript": "5.7.3",
     "vitest": "4.1.8",

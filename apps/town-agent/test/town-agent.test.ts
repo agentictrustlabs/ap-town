@@ -74,6 +74,33 @@ const call = async (pathWithQuery: string, registry?: { fetch(req: Request): Pro
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 };
 
+d('Foundation release defaults (spec 458)', () => {
+  it('ships no one-click sign-in, no operator addresses and no public demo handle', async () => {
+    expect(/^\s*DEMO_CONNECT\s*=/m.test(toml)).toBe(false);
+    for (const shipped of [town, town2]) {
+      expect(shipped.operators).toEqual([]);
+      const response = await call('/town', rosterOf([]), null, shipped);
+      expect(response.status).toBe(200);
+      expect(response.body).not.toHaveProperty('demoConnect');
+    }
+  });
+
+  it('only offers explicitly configured visitor sign-in in a town without operators', async () => {
+    const visitor = async (manifest: typeof town, handle: string, mode?: string) => {
+      const env = { ...envWith(rosterOf([])), DEMO_CONNECT: handle, TOWN_DEPLOYMENT: mode };
+      const response = await api('/town', new URL('https://town.example/api/town'), env, manifest,
+        'town.example', 'https://town.example', null, 'GET', up);
+      return response.json();
+    };
+    expect(await visitor(town, 'visitor')).not.toHaveProperty('demoConnect');
+    expect(await visitor(town, 'visitor', 'production')).not.toHaveProperty('demoConnect');
+    expect(await visitor(town, '  visitor ', 'development')).toHaveProperty('demoConnect', 'visitor');
+    expect(await visitor(town, '  ', 'development')).not.toHaveProperty('demoConnect');
+    const operators = [{ sa: '0x0000000000000000000000000000000000000001', label: 'Test' }];
+    expect(await visitor({ ...town, operators }, 'visitor', 'development')).not.toHaveProperty('demoConnect');
+  });
+});
+
 d('the estate page', () => {
   it('an estate the town does not know is a 404, not an empty estate', async () => {
     const r = await call('/estate/nowhere', rosterOf([]));

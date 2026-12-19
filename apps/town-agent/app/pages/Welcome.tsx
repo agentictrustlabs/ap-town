@@ -95,14 +95,11 @@ function DemoDoor({ t, handle }: { t: TownData; handle: string }): ReactNode {
   };
   return (
     <section>
-      <SectionHead eyebrow="Looking around, with no account here" title="Come in as the demo operator" />
+      <SectionHead eyebrow="Looking around, with no account here" title="Explore as a demo visitor" />
       <p className="quiet">
-        This deployment is a demonstration, so it offers one: sign in as{' '}
+        Anyone can sign in as{' '}
         <span className="mono">{handle}</span> at <span className="mono">{(() => { try { return new URL(home).host; } catch { return home; } })()}</span>{' '}
-        and the portal opens as that person would see it — the services, the estates, the Pulse, and, because this
-        town lists that persona among its operators, what the infrastructure costs. It is a real sign-in: that
-        Home issues the token and the town verifies it like any other. Anyone opening this page can do it, which
-        is the trade a demonstration makes.
+        to explore the services, estates and Pulse. Operator costs and metrics stay private.
       </p>
       <div className="welcome-act">
         <button type="button" className="button button-quiet" onClick={() => void go()} disabled={busy || !home}>

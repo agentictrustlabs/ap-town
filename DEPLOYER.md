@@ -23,7 +23,27 @@ AKCS (faithkms), Game Night (pokernight), the field apps (engage).
 Chain access: each town Worker that reads the chain holds its own read-only app token for the town's gateway as an
 `RPC_URL` secret (`discovery-indexer-faithnet`, `naming-faithnet`; the skills service holds `skills-a2a-production`).
 A new token is one KV entry on the gateway (`apps/chain-gateway/README.md`) and is set with the deploy
-(`wrangler deploy --env faithnet --secrets-file <file>`), so the Worker never runs without it.
+(`pnpm deploy:faithnet -- --secrets-file <file>`), so the Worker never runs without it.
 
 Secrets are set per Worker with `wrangler secret put` and survive a redeploy from a new repository; nothing secret is
 committed (`.secrets.<env>` and `*.local.json` are gitignored).
+
+## Worker change checks
+
+Use the package deploy scripts. Direct Wrangler commands bypass these checks. For a deployment to
+a different declared environment use `node ../../scripts/wrangler-deploy.mjs --env <id>` in the
+app directory after its normal build. A root build and `pnpm check:foundation` validate the template
+and every present app TOML with Python 3.11+. Deployment validates the selected environment and
+top-level defaults. Put all configuration in `wrangler.toml`. The wrapper refuses ad hoc variable,
+target and config overrides, including `--keep-vars`.
+
+The secret uploader checks the names in the entire `.secrets.<env>` file before writing. Use one
+`NAME=value` per line. A deploy with `--secrets-file` also accepts a JSON object of string values.
+Local checks cannot establish who holds a key. Before production, review existing remote bindings
+and CI secrets, remove stale demo settings, and verify the production authorities use fresh keys
+that have never belonged to the development roster. Check this again after deployment.
+
+For an isolated Town visitor test, set `TOWN_DEPLOYMENT=development` and `DEMO_CONNECT=<handle>`
+in local `.dev.vars` or the isolated development environment’s vars. Leave the operators list empty.
+Keep both settings out of distributed examples. A missing deployment mode disables the visitor
+option and rejects demo sessions. The Pulse helper requires `scripts/set-pulse-secrets.sh <env>`.

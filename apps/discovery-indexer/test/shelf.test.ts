@@ -1,12 +1,12 @@
 // Spec 413 W2 — the shelf projector reads as a stranger, verifies before it projects, and withdraws on any doubt that
 // is a real answer (not public, re-saved since release, unsigned) — but never on a failure to look.
 import { describe, it, expect } from 'vitest';
-import { privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { type Hex } from 'viem';
 import { canonicalDigest } from '@agenticprimitives/content-storage';
 import { projectShelfEntry, workIri, type ShelfDeps, type ShelfFile } from '../src/shelf.js';
 
-const owner = privateKeyToAccount('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d');
+const owner = privateKeyToAccount(generatePrivateKey());
 const ORIGIN = 'https://carol.faithnet.ai';
 const LANE = `${ORIGIN}/a2a`;
 const TEXT = '# On grief\n\nGrief is love persevering.\n\n' + 'A long meditation. '.repeat(40);
@@ -91,7 +91,7 @@ describe('projectShelfEntry', () => {
 
   it('refuses a signature by anyone but the owner', async () => {
     const file = await releasedFile();
-    const other = privateKeyToAccount('0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba');
+    const other = privateKeyToAccount(generatePrivateKey());
     file.release!.signature = await other.signMessage({ message: { raw: file.release!.releaseId as Hex } });
     const { deps } = harness({ file });
     expect(await projectShelfEntry(deps, hint)).toMatchObject({ status: 'withdrawn' });
@@ -175,7 +175,6 @@ describe('every shelf read is bounded (audit P9-11, fix-up)', () => {
 
 // Fix-up 3 — a verification that could not be MADE is not a verification that failed. The chain gateway's URL carries
 // its token, and viem puts the URL into its errors: the reason a caller and the queue log see must not carry it.
-import { sign } from 'viem/accounts';
 import { HttpRequestError, ContractFunctionExecutionError, ContractFunctionRevertedError } from 'viem';
 import { wrapSessionSignature } from '@agenticprimitives/a2a';
 import { encodeTimestampTerms } from '@agenticprimitives/delegation';
@@ -186,14 +185,14 @@ describe('a verification RPC outage is unknown, never invalid, and never disclos
   const outage = () => new HttpRequestError({ url: RPC, status: 503, body: { method: 'eth_call' } });
   const revert = (fn: string) => new ContractFunctionExecutionError(new ContractFunctionRevertedError({ abi: [], functionName: fn, message: 'reverted' }), { abi: [], functionName: fn, contractAddress: '0x' + '09'.repeat(20) as Hex });
   const TS = ('0x' + '0e'.repeat(20)) as Hex;
-  const session = privateKeyToAccount('0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba');
+  const session = privateKeyToAccount(generatePrivateKey());
 
   /** A release signed under a session leaf of `owner` (the DEL-001 wrapped form). */
   async function leafSignedFile(): Promise<ShelfFile> {
     const file = await releasedFile();
     const now = Math.floor(Date.now() / 1000);
     const wire = { delegator: owner.address, delegate: session.address, authority: '0x' + '00'.repeat(32), caveats: [{ enforcer: TS, terms: encodeTimestampTerms(now - 60, now + 3600) }], salt: '1', signature: '0x' + '11'.repeat(65) };
-    const sig = await sign({ hash: file.release!.releaseId as Hex, privateKey: '0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba', to: 'hex' });
+    const sig = await session.sign({ hash: file.release!.releaseId as Hex });
     file.release!.signature = wrapSessionSignature(wire as never, sig);
     return file;
   }
@@ -265,7 +264,7 @@ describe('a verification RPC outage is unknown, never invalid, and never disclos
   });
 
   it('twin: a release signed by another key is withdrawn although the designator\'s attached code would say yes', async () => {
-    const stranger = privateKeyToAccount('0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba');
+    const stranger = privateKeyToAccount(generatePrivateKey());
     const file = await releasedFile();
     file.release!.signature = await stranger.signMessage({ message: { raw: file.release!.releaseId as Hex } });
     const { deps, log } = harness({ file, prev: ['old'] });

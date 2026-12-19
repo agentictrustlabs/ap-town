@@ -1,0 +1,23 @@
+# Source snapshots carry no release credentials or executable deployment workflows.
+/.github/workflows export-ignore
+.env export-ignore
+.env.local export-ignore
+.dev.vars export-ignore
+.dev.vars.* export-ignore
+.secrets.* export-ignore
+.env*.local export-ignore
+*.local.json export-ignore
+/.secrets export-ignore
+/operations/inference-clients.*.json export-ignore
+/docs/commons-single-estate-gap-analysis-2026-10.md export-ignore
+/docs/town-control-plane-gap-analysis-2026-10.md export-ignore
+/specs/434-ap-model-gateway-and-the-town-pulse.md export-ignore
+# Keep private tooling and operator state outside source archives.
+/.cursor export-ignore
+/.claude export-ignore
+/.claudeignore export-ignore
+/.codex export-ignore
+/.mcp.json export-ignore
+/apps/*/wrangler.toml export-ignore
+/apps/*/wrangler.jsonc export-ignore
+/operations/naming-service.*.json export-ignore

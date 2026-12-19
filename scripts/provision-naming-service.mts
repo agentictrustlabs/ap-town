@@ -11,7 +11,7 @@
  *   3. claims the names — `townclerk.me` (a person), `naming.svc` (a service), `naming.treasury` (a treasury) — as
  *      each agent, through the Home's relayer (gasless user operations), signed by the clerk's key;
  *   4. writes `operations/naming-service.faithchain.json` (addresses only) and prints the persona entry for the
- *      Home's roster (`demo/personas.json` + the DEMO_PERSONA_KEYS secret), where the key DOES belong.
+ *      Home's public roster. Leave signing material in operator-controlled storage.
  *
  * No deployer key, no faucet: the clerk is a demo person like Nathan or the Poker Site, and everything the naming
  * service does from here on is a ceremony under the clerk's custody.
@@ -102,5 +102,5 @@ for (const a of AGENTS) {
 mkdirSync('operations', { recursive: true });
 writeFileSync(OUT, JSON.stringify({ chainId: CHAIN_ID, clerkCustodian: clerk.address, agents: out, provisionedAt: new Date().toISOString() }, null, 2) + '\n');
 console.log(`wrote ${OUT}`);
-console.log('\nHome roster entry (demo/personas.json → DEMO_PERSONA_KEYS), the key from the key file:');
-console.log(JSON.stringify({ townclerk: { name: 'Tamsin Clerk — the town clerk', sa: out.person!.address, blurb: 'Custodian of the town’s naming service and its treasury.', custodies: [{ sa: out.service!.address, name: 'Naming service', kind: 'service' }, { sa: out.treasury!.address, name: 'Naming treasury', kind: 'treasury' }], eoaPrivateKey: '<from .townclerk-key.local.json>' } }, null, 2));
+console.log('\nPublic Home roster entry (demo/personas.json):');
+console.log(JSON.stringify({ townclerk: { name: 'Tamsin Clerk — the town clerk', sa: out.person!.address, blurb: 'Custodian of the town’s naming service and its treasury.', custodies: [{ sa: out.service!.address, name: 'Naming service', kind: 'service' }, { sa: out.treasury!.address, name: 'Naming treasury', kind: 'treasury' }], eoaAddress: clerk.address } }, null, 2));

@@ -51,6 +51,12 @@ export function declaredOperators(town: TownManifest): Array<{ sa: string; label
   return (town.operators ?? []).map((o) => ({ sa: o.sa.toLowerCase(), label: o.label }));
 }
 
+/** Spec 458. A public demonstration and a list of Home operators cannot share a deployment. */
+export function demoVisitorHandle(town: TownManifest, configured?: string): string | undefined {
+  if (town.operators?.length) return undefined;
+  return configured?.trim() || undefined;
+}
+
 const jwksCache = new Map<string, { at: number; keys: Array<JsonWebKey & { kid?: string; alg?: string }> }>();
 const JWKS_TTL_MS = 10 * 60_000;
 
@@ -85,7 +91,9 @@ async function signedBy(keys: Array<JsonWebKey & { kid?: string }>, kid: string 
  *
  * `nowMs` and `fetchImpl` are injected so this is testable without a clock or a network.
  */
-export async function verifyHomeToken(town: TownManifest, authorization: string | null, fetchImpl: typeof fetch = fetch, nowMs = Date.now()): Promise<StewardCheck> {
+export async function verifyHomeToken(
+  town: TownManifest, authorization: string | null, fetchImpl: typeof fetch = fetch, nowMs = Date.now(), demoConnect?: string,
+): Promise<StewardCheck> {
   const raw = (authorization ?? '').replace(/^Bearer\s+/i, '').trim();
   if (!raw || raw.split('.').length !== 3) return { ok: false, reason: 'no id_token presented' };
   const [h, p, sig] = raw.split('.') as [string, string, string];
@@ -112,6 +120,13 @@ export async function verifyHomeToken(town: TownManifest, authorization: string 
     if (!verified && first.cached) verified = await signedBy((await keysOf(issuer, fetchImpl, true)).keys, kid, data, signature);
   } catch (e) { return { ok: false, reason: (e as Error).message }; }
   if (!verified) return { ok: false, reason: 'that token was not signed by the Home it names' };
+
+  // Home marks every credential issued from a demo key. Also recognise the older demo client
+  // audience. Only the visitor gate may opt in. readAsOperator never passes a demo handle.
+  const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if ((claims.made_by === 'demo-persona' || audiences.includes('demo-web')) && !demoVisitorHandle(town, demoConnect)) {
+    return { ok: false, reason: 'a demo sign-in cannot open this view' };
+  }
 
   // The subject is CAIP-10 (`eip155:<chain>:0x…`); the address is what the manifest lists.
   const agent = String(claims.sub ?? '').match(/0x[0-9a-fA-F]{40}/)?.[0]?.toLowerCase() ?? '';

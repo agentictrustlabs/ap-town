@@ -37,14 +37,9 @@ vendors:
   - { id: upstash-redis, what: 'Vercel KV — the Home broker''s nonces and sessions', billing: usage, where: 'inside the Vercel team', note: 'no separate line appears on the invoice at this volume' }
   - { id: google-oauth, what: 'sign-in with Google at a Home', billing: free, where: 'console.cloud.google.com' }
 
-# WHO MAY READ THE OPERATOR VIEW (spec 437 I7) — by Smart Agent, verified from the `id_token` their own Home
-# issues when they Connect at the portal. It replaces pasting the shared ops token into a browser: a secret
-# cannot be attributed to a person or revoked for one of them. The token still works, for scripts and crons.
-# Listing somebody here GRANTS THEM NOTHING (429 D2): it unlocks a read of aggregate numbers this deployment
-# already holds — no Home, no person's record, no act. Absent or empty means nobody, which is the safe reading.
-operators:
-  - { sa: '0x81Dc1177Dca4C177E227796FC0C3B251C42A3b3B', label: Town Operator, note: 'operates the faithchain town services; custodian of discovery.registry' }
-  - { sa: '0xee2c3c8c299c86C64375Aa34A1447dB384f3d4b0', label: Demo Admin, note: 'charters the town and estate context agents (spec 436 §5.5)' }
+# Spec 458. No Home account reads operator amounts in the public example.
+# An operator deployment may list its own verified, non-demo Smart Agents here.
+operators: []
 
 estates:
   - id: faithnet

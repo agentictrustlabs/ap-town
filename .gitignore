@@ -5,6 +5,9 @@ dist/
 coverage/
 *.log
 .dev.vars
+.dev.vars.*
+.secrets.*
+.env
 .env*.local
 live-gates-report.json
 # Every *.local.json is a local secret — a roster with private keys, a service-account file. Never committed.
@@ -15,3 +18,6 @@ live-gates-report.json
 
 # The card-signing key and the released bundle inputs: operator-held, never committed.
 .secrets/
+
+# Operator-managed inference client ledger
+/operations/inference-clients.*.json

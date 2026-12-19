@@ -17,10 +17,13 @@
 # And on the TOWN AGENT, which records the day into the context agents' vaults (spec 436 §5.5 T2):
 #   TOWN_SIGNER_KEY CONTEXT_AGENT_CREDENTIALS   both minted by scripts/mint-context-agent-wires.mts
 #
-# Usage: scripts/set-pulse-secrets.sh [wrangler env]   (default: faithnet)
+# Usage: scripts/set-pulse-secrets.sh <wrangler env>
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ENV_NAME="${1:-faithnet}"
+readonly ENV_NAME="${1:?usage: set-pulse-secrets.sh <env>}"
+for app in town-mcp town-agent; do
+  (cd "apps/$app" && node ../../scripts/check-worker.mjs --target "$ENV_NAME")
+done
 [ -f .env.ops.local ] || { echo "no .env.ops.local — create it (0600) with the names above"; exit 1; }
 set -a; . ./.env.ops.local; set +a
 put() { local cfg="$1"; local name="$2"; local why="$3"; local val="${!name:-}"; if [ -z "$val" ]; then echo "  skip  $name (unset — $why)"; return; fi; printf '%s' "$val" | pnpm --dir "$(dirname "$cfg")" exec wrangler secret put "$name" --env "$ENV_NAME" -c "$(basename "$cfg")" >/dev/null && echo "  set   $name"; }

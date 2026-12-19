@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "@ap-town/discovery-web",
   "version": "0.0.2",
   "private": true,
@@ -8,7 +10,7 @@
     "dev": "wrangler dev",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
-    "deploy:faithnet": "wrangler deploy --env faithnet"
+    "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet"
   },
   "dependencies": {
     "@ap-town/redact": "workspace:*"

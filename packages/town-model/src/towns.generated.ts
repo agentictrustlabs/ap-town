@@ -176,18 +176,7 @@ export const TOWNS: Readonly<Record<string, TownManifest>> = {
         "where": "console.cloud.google.com"
       }
     ],
-    "operators": [
-      {
-        "sa": "0x81Dc1177Dca4C177E227796FC0C3B251C42A3b3B",
-        "label": "Town Operator",
-        "note": "operates the faithchain town services; custodian of discovery.registry"
-      },
-      {
-        "sa": "0xee2c3c8c299c86C64375Aa34A1447dB384f3d4b0",
-        "label": "Demo Admin",
-        "note": "charters the town and estate context agents (spec 436 §5.5)"
-      }
-    ],
+    "operators": [],
     "estates": [
       {
         "id": "faithnet",
@@ -702,13 +691,7 @@ export const TOWNS: Readonly<Record<string, TownManifest>> = {
         "label": "ontotext"
       }
     },
-    "operators": [
-      {
-        "sa": "0x3F96A0B26C59260b4FE74B40726B000B12EF33d3",
-        "label": "Maya Fernandes",
-        "note": "impact-agent resident; the demo door on this town opens as her"
-      }
-    ],
+    "operators": [],
     "estates": [
       {
         "id": "impact-agent",

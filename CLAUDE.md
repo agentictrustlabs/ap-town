@@ -35,8 +35,9 @@ access, and — next — naming, the town agent and the Town portal. A product r
 
 ## Deploy
 
-Per app, from its directory: `pnpm exec wrangler deploy --env faithnet` (the workspace-pinned wrangler, after `pnpm install --frozen-lockfile`; never `npx`) (the chain gateway: `WRANGLER_ENV=faithnet pnpm run deploy`;
-discovery-web, naming and town-agent: `pnpm deploy:faithnet`, which builds first). After editing `towns/*/town.yaml`: `pnpm gen:town`. Never deploy a bare top-level env by accident of a missing `--env`.
+After `pnpm install --frozen-lockfile`, run the app’s guarded `pnpm deploy:faithnet` or
+`WRANGLER_ENV=faithnet pnpm run deploy` for the chain gateway. See `DEPLOYER.md` for other
+declared environments. After editing `towns/*/town.yaml`, run `pnpm gen:town`.
 
 ## Binding rules (projected)
 
