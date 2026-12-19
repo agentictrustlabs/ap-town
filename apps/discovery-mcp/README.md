@@ -49,7 +49,6 @@ mutating) through.
 | --- | --- | --- |
 | faithnet (34348) | `https://demo-discovery-mcp-faithnet.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://discovery-a2a.faithnet.io/kb/{query,retrieve}` (also `discovery-a2a.faithnet.town`) |
 | hopenet (34349) | `https://hopechain-discovery-mcp.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://discovery-a2a.hopenet.town/kb/{query,retrieve}` |
-| Base Sepolia demo | `https://demo-discovery-mcp.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://demo-discovery-a2a.richardpedersen3.workers.dev/kb/{query,retrieve}` |
 
 The request and answer bodies are unchanged (the registry returns the reader's status and JSON as they are).
 
@@ -57,7 +56,7 @@ Callers to repoint BEFORE this reader (or the indexer) deploys with `workers_dev
 
 1. ap-home `scripts/ask-truth.mts` (the `check:ask-truth` gate) — `KB` / `DISCOVERY_MCP_URL` → the faithnet row above.
 2. ap-home `scripts/fixture.mts` `publicKb.discovery`, read by `scripts/verify-kb-retrieve.mts` → the faithnet row.
-3. ap-demos `apps/demo-admin/src/lib/kb.ts` default `VITE_MCP_URL` → the Base Sepolia row (or faithnet).
+3. ap-demos `apps/demo-admin/src/lib/kb.ts` default `VITE_MCP_URL` → a live town's registry (the Base Sepolia demo town was retired 2026-12-19; that default now reaches nothing).
 4. ap-home `apps/home/src/lib/reindex.ts` (browser `POST /project` to the indexer, unauthenticated) and
    `scripts/set-service-facets.mts` — these are INDEXER mutations, not reads: the indexer requires
    `Authorization: Bearer <INDEXER_TOKEN>` and has no public hostname either. Remove the browser call (the

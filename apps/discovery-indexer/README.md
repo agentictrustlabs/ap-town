@@ -43,5 +43,5 @@ pnpm --filter @ap-town/discovery-indexer index                    # as .env decl
 pnpm --filter @ap-town/discovery-indexer load-ontology            # graph store only: load T-box + C-box
 pnpm --filter @ap-town/discovery-indexer exec tsx scripts/compare-stores.ts   # SQL index vs a GraphDB repository, read by read
 ```
-Verified vs Base Sepolia + GraphDB (2026, before the `.impact` name root was retired on 2026-11-10): 16 named agents (incl. `lbsb`/`fbsb`) + the full ontology
+History: first verified against the Base Sepolia demo town + GraphDB (retired 2026-12-19; before the `.impact` name root was retired on 2026-11-10): 16 named agents (incl. `lbsb`/`fbsb`) + the full ontology
 (94 `owl:Class`, 11 `sh:NodeShape`) in the `smart-agents` repo.

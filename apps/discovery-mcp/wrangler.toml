@@ -1,5 +1,5 @@
-# Cloudflare Worker — demo-discovery-mcp. MCP tools over the discovery knowledge base (GraphDB).
-# Secrets (set via `wrangler secret put`): GRAPHDB_USER, GRAPHDB_PASSWORD.
+# Cloudflare Worker — the discovery reader. MCP tools and REST reads over the public index (D1, or GraphDB; spec 459).
+# Secrets: none on a D1 town; GRAPHDB_USER / GRAPHDB_PASSWORD only for a graph store.
 name = "demo-discovery-mcp"
 workers_dev = false
 preview_urls = false
@@ -10,11 +10,8 @@ compatibility_flags = ["nodejs_compat"]
 [dev]
 port = 8790
 
-[vars]
-# WHICH STORE HOLDS THE PUBLIC INDEX (spec 459) — declared, never guessed: "graphdb" (the lines below) or "d1"
-# (the `KB_DB` database; then GRAPHDB_* is not read and no graph database is needed). One store per deployment.
-KB_STORE = "graphdb"
-GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents"
+# The top level is NOT a deployable environment: the Base Sepolia demo town it once described was retired on
+# 2026-12-19 and its Workers deleted. Deploy with `--env <town>`; a bare deploy is refused by the package script.
 
 # FAITHNET (chain 34348) — parallel universe over the `smart-agents-faithnet` GraphDB repository.
 # `wrangler deploy --env faithnet`; secrets: GRAPHDB_USER, GRAPHDB_PASSWORD (`--env faithnet`).

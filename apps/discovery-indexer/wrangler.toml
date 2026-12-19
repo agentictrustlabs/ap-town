@@ -1,6 +1,6 @@
 # demo-discovery-indexer — targeted-projection HTTP trigger (POST /project). The batch `pnpm index` run
 # stays a Node script; this Worker exposes only the on-create projection the home calls.
-# Secrets (wrangler secret put): GRAPHDB_USER, GRAPHDB_PASSWORD, RPC_URL (funded RPC recommended).
+# Secrets (wrangler secret put --env <town>): RPC_URL, LOGS_RPC_URL; GRAPHDB_USER / GRAPHDB_PASSWORD only for a graph store.
 # INDEXER_TOKEN (secret): the bearer the mutating routes (POST /project, /shelf, /watch) require; unset ⇒ they refuse everyone. Binding-only: no workers.dev hostname.
 name = "demo-discovery-indexer"
 workers_dev = false
@@ -9,45 +9,12 @@ main = "src/worker.ts"
 compatibility_date = "2024-11-01"
 compatibility_flags = ["nodejs_compat"]
 
-[vars]
-# WHICH STORE HOLDS THE PUBLIC INDEX (spec 459) — declared, never guessed: "graphdb" (the lines below) or "d1"
-# (the `KB_DB` database; then GRAPHDB_* is not read and no graph database is needed). One store per deployment.
-KB_STORE = "graphdb"
-GRAPHDB_URL = "https://graphdb.agentkg.io/repositories/smart-agents/statements"
-# Where each write is read back (SPARQL query endpoint of the same repository); unset, the HTTP result decides.
-GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents"
-CHAIN_ID = "84532"
-NAME_REGISTRY = "0x6629Cca40B008C0984a1Ca266Ca10A344420cac3"
-RESOLVER = "0xB890060dE1B3Fd2C78e1f0859da3883743eAD452"
-# AgentNameAttributeResolver (spec 280) — the NODE-keyed attribute store where a2aEndpoint / mcpEndpoint /
-# appContext / orgRole / serviceUrl / siteUrl actually live. This var was MISSING, so the Worker fell back to
-# the stale code default (0x3bed…, 3 subjects) instead of the deployed store (0xA15B…, 142 subjects) and every
-# node-keyed record read empty — which is why no apdisc:appContext / approf:a2aEndpoint triple exists in the
-# KB. Distinct from RESOLVER (the universal resolver used for resolveName/reverseResolveString).
-NAME_RESOLVER = "0xA15B0703716DC8634B74F97723618f74Af3AaA73"
-REGISTRY = "0xB18534CA9c679968132ca2a43E454f5fA341030D"
-PROFILE_RESOLVER = "0xfcd37F8dca26ead889922b22C169c21370bd352a"
-RELATIONSHIP = "0x0AF2455e3f76594E81d9042aD5FE22A5A35dc57f"
-ATTESTATION_REGISTRY = "0xD57f2e52395b9C99fAE8Abf823578faFe038f5B7"
-DISCOVERY_REGISTRY_ID = "urn:ap:registry:impact-agents"
-# Log scans (custody, watcher) use a public RPC with a 2000-block eth_getLogs range (Alchemy free = 10).
-LOGS_RPC_URL = "https://sepolia.base.org"
-WATCH_MAX_BLOCKS = "20000"
-
-# Event-driven watcher: a cron tick scans new blocks for naming/registry/custody events — plus naming-record
-# AttributeSet/Unset (node → SA via resolveName) and profile PropertySet edits (spec 314) — and re-projects
-# the affected agents (catches changes made OUTSIDE this home — other apps, CLI).
-[triggers]
-crons = ["* * * * *"]
-
-# Cursor (last block scanned) for the watcher.
-[[kv_namespaces]]
-binding = "INDEXER_STATE"
-id = "fc19d6789ce34373b6a759c819129434"
+# The top level is NOT a deployable environment: the Base Sepolia demo town it once described was retired on
+# 2026-12-19 and its Workers deleted. Deploy with `--env <town>`; a bare deploy is refused by the package script.
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────────
 # FAITHNET (Azure faithchain, chain 34348) — a PARALLEL universe: `wrangler deploy --env faithnet`.
-# Nothing here touches the production Worker above (Base Sepolia + smart-agents). Addresses come from
+# Addresses come from
 # packages/contracts/deployments-faithchain.json (the same table Field/Gather use). Faithnet names live under the
 # typed roots (spec 346); the untyped `.impact` root is retired (2026-11-10) and is not indexed.
 #

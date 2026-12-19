@@ -1,7 +1,7 @@
 # Spec 459 — The public index without a graph database
 
-**Status:** LIVE 2026-12-19 on hopenet and faithnet (deployed from branch `remove-graphdb-base`; the legacy default
-environment stays on GraphDB). **Owner:**
+**Status:** LIVE 2026-12-19 on hopenet and faithnet (the Base Sepolia demo town, the last
+environment on GraphDB, was retired the same day — no ap-town environment uses a graph database). **Owner:**
 ap-town (`packages/town-kb`, `apps/discovery-indexer`, `apps/discovery-mcp`). **Amends:** 429 (the town's public
 graph is a public *index*; a graph database is one way to hold it), ADR-0040 wording only (the rule is unchanged: the
 index holds what the chain proves, and the indexer is its only writer). **Supersedes** nothing: GraphDB remains a

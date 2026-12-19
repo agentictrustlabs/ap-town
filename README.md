@@ -21,7 +21,6 @@ Each town is described in one file, `towns/<chain>/town.yaml`; every app, check 
 | --- | --- | --- | --- |
 | **faithnet.town** — [`towns/faithchain`](towns/faithchain/town.yaml) | faithchain, `eip155:34348` | Faithnet (`www.faithnet.me`) | the root of every typed name; priced roots, the Sheqel, the domain rule |
 | **hopenet.town** — [`towns/hopenet`](towns/hopenet/town.yaml) | hopechain, `eip155:34349`, contract generation 3 | impact-agent (`www.impact-agent.me`) | rooted at faithchain (`chain.namesRootedAt`); a local table for the names its bootstrap needs |
-| Base Sepolia — [`towns/base-sepolia`](towns/base-sepolia/town.yaml) | public testnet | demo | demo |
 
 The two live towns share one operator's infrastructure (the same VM, tunnel, accounts and GraphDB instance) and nothing
 else: each has its own chain, contracts, Workers and public graph, because the public tier is per chain. Across the two,
