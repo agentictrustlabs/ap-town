@@ -8,14 +8,15 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "node ../../scripts/wrangler-deploy.mjs",
+    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: this app has no default environment (the Base Sepolia town is retired); set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec node ../../scripts/wrangler-deploy.mjs --env \"$WRANGLER_ENV\" \"$@\"' --",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet",
     "test": "vitest run"
   },
   "dependencies": {
-    "@ap-town/redact": "workspace:*",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.50",
+    "@ap-town/kb": "workspace:*",
+    "@ap-town/redact": "workspace:*",
     "hono": "4.13.0",
     "sparqljs": "3.7.4"
   },

@@ -9,6 +9,7 @@ let graphdb: string[] = [];
 let vectorTopK: number[] = [];
 let bindingCalls: string[] = [];
 const readerEnv = {
+  KB_STORE: 'graphdb',
   GRAPHDB_QUERY_URL: 'https://graphdb.invalid/repositories/x',
   AI: { async run() { return { data: [[0.1, 0.2, 0.3]] }; } },
   KB_VECTORS: { async query(_v: number[], o: { topK: number }) { vectorTopK.push(o.topK); return { matches: [] }; } },

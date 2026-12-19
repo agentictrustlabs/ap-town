@@ -67,6 +67,7 @@ export function validateTown(raw: unknown): TownValidation {
     estateIds.add(e.id);
     for (const k of ['home', 'edge', 'a2a'] as const) if (!isUrl(e[k])) errors.push(`${at}.${k}: an https URL`);
     if (typeof e.repo !== 'string' || !e.repo) errors.push(`${at}.repo: required`);
+    if (e.status !== undefined && e.status !== 'stopped') errors.push(`${at}.status: "stopped", or leave it out for a running estate`);
     if (!Array.isArray(e.nameRoots) || e.nameRoots.length === 0 || !e.nameRoots.every((r) => typeof r === 'string' && ID.test(r))) {
       errors.push(`${at}.nameRoots: one or more lower-case roots`);
     }

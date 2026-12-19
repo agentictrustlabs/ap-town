@@ -9,7 +9,7 @@
   "scripts": {
     "index": "tsx src/main.ts",
     "load-ontology": "tsx src/load-ontology.ts",
-    "deploy": "node ../../scripts/wrangler-deploy.mjs",
+    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: this app has no default environment (the Base Sepolia town is retired); set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec node ../../scripts/wrangler-deploy.mjs --env \"$WRANGLER_ENV\" \"$@\"' --",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
     "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet",
@@ -18,10 +18,11 @@
     "rebuild-custody": "tsx scripts/rebuild-custody.ts"
   },
   "dependencies": {
-    "@ap-town/redact": "workspace:*",
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.50",
+    "@agenticprimitives/chain-state": "0.0.0-alpha.6",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
     "@agenticprimitives/content-primitives": "1.0.0-alpha.44",
     "@agenticprimitives/content-storage": "1.0.0-alpha.23",
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
@@ -29,11 +30,11 @@
     "@agenticprimitives/registry-kit": "0.0.0-alpha.31",
     "@agenticprimitives/types": "1.0.0-alpha.50",
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.47",
+    "@ap-town/kb": "workspace:*",
+    "@ap-town/redact": "workspace:*",
     "@ap-town/town-model": "workspace:*",
     "hono": "4.13.0",
-    "viem": "2.52.2",
-    "@agenticprimitives/chain-state": "0.0.0-alpha.6",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8"
+    "viem": "2.52.2"
   },
   "devDependencies": {
     "@types/node": "22.19.19",

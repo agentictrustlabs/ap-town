@@ -42,7 +42,7 @@ function kv(initial: Record<string, string>, putDelay: (key: string, value: stri
     async put(k: string, v: string) { const d = putDelay(k, v); if (d) await new Promise((r) => setTimeout(r, d)); m.set(k, v); },
   };
 }
-const envWith = (store: ReturnType<typeof kv>) => ({ RPC_URL: 'https://rpc.invalid', LOGS_RPC_URL: 'https://logs.invalid', GRAPHDB_URL: 'https://g.invalid', INDEXER_STATE: store }) as never;
+const envWith = (store: ReturnType<typeof kv>) => ({ RPC_URL: 'https://rpc.invalid', LOGS_RPC_URL: 'https://logs.invalid', KB_STORE: 'graphdb', GRAPHDB_URL: 'https://g.invalid', INDEXER_STATE: store }) as never;
 
 async function tick(env: unknown): Promise<unknown> {
   let p: Promise<unknown> = Promise.resolve();

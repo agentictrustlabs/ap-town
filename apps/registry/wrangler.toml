@@ -1,4 +1,4 @@
-# Cloudflare Worker — demo-discovery-a2a. The agent surface: browser → A2A → MCP → GraphDB.
+# Cloudflare Worker — demo-discovery-a2a. The agent surface: browser → A2A → MCP → the public index.
 # In production it reaches the MCP via a SERVICE BINDING (env.MCP) — a Worker can't fetch another
 # Worker on the same account by public URL (CF 1042). Local dev falls back to MCP_URL.
 name = "demo-discovery-a2a"
@@ -13,9 +13,9 @@ port = 8791
 MCP_URL = "http://127.0.0.1:8790"
 AGENT_NAME = "discovery.agent"
 
-[[services]]
-binding = "MCP"
-service = "demo-discovery-mcp"
+# The top level is NOT a deployable environment: the Base Sepolia demo town it once described was retired on
+# 2026-12-19 and its Workers deleted. Deploy with `--env <town>`; a bare deploy is refused by the package script.
+# Local dev reaches the reader at MCP_URL above.
 
 # FAITHNET (chain 34348) — parallel universe. Service-bound to demo-discovery-mcp-faithnet; served on the
 # custom domain (card: https://discovery-a2a.faithnet.io/.well-known/agent-card.json). CORS is open (`cors()`),

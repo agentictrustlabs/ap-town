@@ -3,6 +3,8 @@
  * ALREADY in the knowledge base, without re-projecting facets. Use after a run whose custody scan was
  * incomplete (the indexer now refuses to replace the graph in that case) or when the graph was blanked.
  *
+ *   KB_STORE=d1 CLOUDFLARE_ACCOUNT_ID=… KB_D1_DATABASE_ID=… CLOUDFLARE_API_TOKEN=… \   (or KB_STORE=sqlite; spec 459)
+ *   — or, for a GraphDB town —
  *   GRAPHDB_URL=…/repositories/<repo>/statements GRAPHDB_USER=… GRAPHDB_PASSWORD=… \
  *   RPC_URL=<ARCHIVE-capable RPC: historical eth_getCode> LOGS_RPC_URL=<2000-block getLogs RPC> CHAIN_ID=… \
  *     pnpm exec tsx scripts/rebuild-custody.ts
@@ -14,7 +16,8 @@
  */
 import { createPublicClient, http, type Address } from 'viem';
 import { DiscoveryIndexer, type IndexerConfig } from '../src/indexer.js';
-import { SparqlGraphStore, repositoryEndpoint } from '../src/store.js';
+import { SparqlGraphStore, repositoryEndpoint, type KbStore } from '../src/store.js';
+import { sqlStoreFromEnv } from '../src/store-from-env.js';
 import { publicError, redactUrl } from '../src/errors.js';
 import { redactScript } from '@ap-town/redact';
 // Everything this process prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
@@ -26,14 +29,6 @@ const env = process.env;
 const SECRET_URLS = [env.RPC_URL, env.LOGS_RPC_URL, env.GRAPHDB_URL];
 
 async function main(): Promise<void> {
-const statements = env.GRAPHDB_URL!;
-if (!statements) throw new Error('GRAPHDB_URL required');
-// The KB is listed (and the custody replacement read back) at GRAPHDB_QUERY_URL when one is declared. Otherwise the
-// configured URL is the one endpoint for both, as this script always read it: the repository beside a `…/statements`
-// update URL, or the URL itself (a SPARQL protocol endpoint such as `…/sparql` that answers queries and updates).
-const queryUrl = env.GRAPHDB_QUERY_URL || repositoryEndpoint(statements) || statements;
-const auth = env.GRAPHDB_USER ? 'Basic ' + Buffer.from(`${env.GRAPHDB_USER}:${env.GRAPHDB_PASSWORD ?? ''}`).toString('base64') : undefined;
-
 const cfg: IndexerConfig = {
   rpcUrl: env.RPC_URL ?? 'https://sepolia.base.org',
   logsRpcUrl: env.LOGS_RPC_URL ?? env.RPC_URL ?? 'https://sepolia.base.org',
@@ -50,13 +45,29 @@ const cfg: IndexerConfig = {
   custodyWindow: Number(env.CUSTODY_WINDOW ?? 9),
 };
 
-const res = await fetch(queryUrl, { method: 'POST', headers: { 'content-type': 'application/sparql-query', accept: 'application/sparql-results+json', ...(auth ? { authorization: auth } : {}) },
-  body: 'PREFIX ap: <https://agenticprimitives.dev/ns/core#> SELECT DISTINCT ?sa WHERE { ?a ap:smartAgent ?sa }' });
-if (!res.ok) throw new Error(`KB query ${res.status}`);
-const sas = ((await res.json()) as { results: { bindings: { sa: { value: string } }[] } }).results.bindings.map((b) => b.sa.value as Address);
+// One store per run, the one KB_STORE declares (unset: GraphDB, as this script always ran).
+let store: KbStore;
+let sas: Address[];
+if (env.KB_STORE === 'sqlite' || env.KB_STORE === 'd1') {
+  const sql = await sqlStoreFromEnv();
+  store = sql;
+  sas = (await sql.knownSmartAgents()) as Address[];
+} else {
+  const statements = env.GRAPHDB_URL!;
+  if (!statements) throw new Error('GRAPHDB_URL required');
+  // The KB is listed (and the custody replacement read back) at GRAPHDB_QUERY_URL when one is declared. Otherwise the
+  // configured URL is the one endpoint for both, as this script always read it: the repository beside a `…/statements`
+  // update URL, or the URL itself (a SPARQL protocol endpoint such as `…/sparql` that answers queries and updates).
+  const queryUrl = env.GRAPHDB_QUERY_URL || repositoryEndpoint(statements) || statements;
+  const auth = env.GRAPHDB_USER ? 'Basic ' + Buffer.from(`${env.GRAPHDB_USER}:${env.GRAPHDB_PASSWORD ?? ''}`).toString('base64') : undefined;
+  const res = await fetch(queryUrl, { method: 'POST', headers: { 'content-type': 'application/sparql-query', accept: 'application/sparql-results+json', ...(auth ? { authorization: auth } : {}) },
+    body: 'PREFIX ap: <https://agenticprimitives.dev/ns/core#> SELECT DISTINCT ?sa WHERE { ?a ap:smartAgent ?sa }' });
+  if (!res.ok) throw new Error(`KB query ${res.status}`);
+  sas = ((await res.json()) as { results: { bindings: { sa: { value: string } }[] } }).results.bindings.map((b) => b.sa.value as Address);
+  store = new SparqlGraphStore(statements, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD }, queryUrl);
+}
 console.log(`[rebuild-custody] ${sas.length} agents in the KB · rpc ${redactUrl(cfg.rpcUrl, { path: false })}`);
 
-const store = new SparqlGraphStore(statements, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD }, queryUrl);
 const indexer = new DiscoveryIndexer(cfg, store);
 const latest = await createPublicClient({ transport: http(cfg.rpcUrl) }).getBlockNumber();
 const t0 = Date.now();

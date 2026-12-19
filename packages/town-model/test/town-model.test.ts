@@ -38,6 +38,20 @@ describe('town manifest', () => {
     });
   });
 
+  it('an estate may be marked stopped, and nothing else: it stays an estate of the town', () => {
+    const t = base();
+    (t.estates[0] as any).status = 'stopped';
+    const ok = validateTown(t);
+    expect(ok.errors).toEqual([]);
+    expect(ok.town?.estates[0]?.status).toBe('stopped');
+    (t.estates[0] as any).status = 'paused';
+    expect(validateTown(t).errors.some((e) => e.includes('status'))).toBe(true);
+    // The real town: a stopped estate keeps its row and its lanes, so the town still knows it and can reach it.
+    const { town } = parseTown(faithchain);
+    const stopped = town!.estates.filter((e) => e.status === 'stopped');
+    for (const e of stopped) expect(Object.keys(e.lanes ?? {}).length).toBeGreaterThan(0);
+  });
+
   it('refuses a half-written projection row, and refuses to default `declaredOnChain`', () => {
     const t = base();
     (t.estates[0] as any).projection = { registry: '0x' + '11'.repeat(20), registryChainId: 34348, governance: '0x' + '22'.repeat(20), estateId: '0x' + 'ab'.repeat(32) };

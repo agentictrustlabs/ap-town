@@ -15,7 +15,7 @@ migration tags exactly as they were (spec 429 D5).
 | `apps/chain-gateway` | faithnet | `faithchain-rpc-gateway` | **ap-town** | 2026-10-05 | ap-home `apps/rpc-gateway` |
 | `apps/town-agent` | faithnet | `faithchain-town-agent` (`town.faithnet.io` — the portal, its API, the agent) | **ap-town** | 2026-10-05 | new |
 | `apps/naming` | faithnet | `faithchain-naming` (`names.faithnet.io`) | **ap-town** | 2026-10-05 | new |
-| `apps/registry`, `discovery-mcp`, `discovery-indexer` | default (Base Sepolia demo town) | `demo-discovery-a2a`, `-mcp`, `-indexer` | **ap-town** | 2026-10-05 | ap-discovery |
+| `apps/registry`, `discovery-mcp`, `discovery-indexer` | default (Base Sepolia demo town) | — | **retired 2026-12-19** (Workers `demo-discovery-a2a`, `-mcp`, `-indexer` deleted; these apps have no default environment) | | |
 
 Not deployed from here (listed in `towns/faithchain/town.yaml`): the estate's Workers (ap-home), skills (skills),
 AKCS (faithkms), Game Night (pokernight), the field apps (engage).
@@ -36,6 +36,22 @@ app directory after its normal build. A root build and `pnpm check:foundation` v
 and every present app TOML with Python 3.11+. Deployment validates the selected environment and
 top-level defaults. Put all configuration in `wrangler.toml`. The wrapper refuses ad hoc variable,
 target and config overrides, including `--keep-vars`.
+
+The registry, discovery connector, indexer and MCP require `WRANGLER_ENV`
+for `pnpm run deploy`. The `deploy:faithnet` aliases already select their
+target. Both routes pass through the same checks. To build locally without
+uploading, use the following from the repository root.
+
+~~~bash
+WRANGLER_ENV=hopenet pnpm --filter @ap-town/discovery-indexer run deploy -- --dry-run
+pnpm --filter @ap-town/discovery-mcp run deploy:faithnet -- --dry-run
+~~~
+
+Check that the indexer and discovery MCP use the same declared `KB_STORE`
+and the same `KB_DB` for a D1 town. A dry run does not inspect remote data
+or apply migrations. Follow [spec 459](specs/459-the-public-index-without-a-graph-database.md)
+for the schema and cutover. The gateway's separate
+[origin preflight](apps/chain-gateway/README.md) still applies before upload.
 
 The secret uploader checks the names in the entire `.secrets.<env>` file before writing. Use one
 `NAME=value` per line. A deploy with `--secrets-file` also accepts a JSON object of string values.

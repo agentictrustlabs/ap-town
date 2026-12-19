@@ -9,9 +9,8 @@ compatibility_flags = ["nodejs_compat"]
 [dev]
 port = 8795
 
-[[services]]
-binding = "DISCOVERY"
-service = "demo-discovery-a2a"
+# The top level is NOT a deployable environment: the Base Sepolia demo town it once described was retired on
+# 2026-12-19 and its Workers deleted. Deploy with `--env <town>`; a bare deploy is refused by the package script.
 
 # ── FAITHNET (chain 34348) — the registry at discovery-a2a.faithnet.io ──
 [env.faithnet]

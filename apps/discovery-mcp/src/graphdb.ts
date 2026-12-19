@@ -384,6 +384,37 @@ export async function searchAgentsPage(env: Env, q: string, limit = 25): Promise
   return { results: rows.slice(0, want), truncated, limit: want, returned: Math.min(rows.length, want) };
 }
 
+/** A LISTING BY KIND — "what organizations are there", "which treasuries exist". The filter is over declared facts
+ *  (the root kind, the derived agent type, the name root), never over words, so an empty result means the directory
+ *  holds none of that kind. At least one of the three must be given; each is validated against a closed form before
+ *  it reaches a query. Ordered by name; `truncated` says when the directory holds more than the page. */
+export interface KindFilter { kind?: string; agentType?: string; tld?: string }
+export const KIND_CLASS: Record<string, string> = { person: 'PersonAgent', org: 'OrganizationAgent', service: 'ServiceAgent' };
+/** slug → every concept local name the A-box may carry for it (reading honours the past, see AGENT_TYPE_SLUG). */
+export function agentTypeConcepts(slug: string): string[] {
+  return Object.entries(AGENT_TYPE_SLUG).filter(([, v]) => v === slug).map(([k]) => k);
+}
+export function checkedKindFilter(f: KindFilter): Required<{ [K in keyof KindFilter]: string | null }> {
+  const kind = f.kind?.trim().toLowerCase() || null, agentType = f.agentType?.trim().toLowerCase() || null, tld = f.tld?.trim().toLowerCase().replace(/^\./, '') || null;
+  if (!kind && !agentType && !tld) throw new InputBoundError('a listing by kind needs kind, agentType or tld');
+  if (kind && !KIND_CLASS[kind]) throw new InputBoundError(`kind must be one of ${Object.keys(KIND_CLASS).join(', ')}`);
+  if (agentType && !agentTypeConcepts(agentType).length) throw new InputBoundError(`agentType must be one of ${[...new Set(Object.values(AGENT_TYPE_SLUG))].join(', ')}`);
+  if (tld && !/^[a-z0-9-]{1,32}$/.test(tld)) throw new InputBoundError('tld must be a name root such as "org" or "treasury"');
+  return { kind, agentType, tld };
+}
+export async function listAgentsByKind(env: Env, filter: KindFilter, limit = 100): Promise<SearchPage> {
+  const f = checkedKindFilter(filter);
+  const want = Math.min(Math.max(limit, 1), SEARCH_MAX_LIMIT);
+  // Built from the closed forms above only — never from caller text.
+  const clause = [
+    f.kind ? `?a a ap:${KIND_CLASS[f.kind]} .` : '',
+    f.agentType ? `?a ap:agentType ?wantType . FILTER(?wantType IN (${agentTypeConcepts(f.agentType).map((c) => `ap:${c}`).join(', ')}))` : '',
+    f.tld ? `?a apnam:tld "${esc(f.tld)}" .` : '',
+  ].join('\n      ');
+  const rows = await runAgentQuery(env, '', clause, want + 1);
+  return { results: rows.slice(0, want), truncated: rows.length > want, limit: want, returned: Math.min(rows.length, want) };
+}
+
 /** EXACT, bounded read of the given Smart Agents — the enrichment path. Filters server-side by the SA list
  *  the caller already holds, so the result is complete by construction and its cost scales with the
  *  CANDIDATE count, not with the size of the knowledge base. This is what a consult/routing flow should

@@ -8,7 +8,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "node ../../scripts/wrangler-deploy.mjs",
+    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: this app has no default environment (the Base Sepolia town is retired); set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec node ../../scripts/wrangler-deploy.mjs --env \"$WRANGLER_ENV\" \"$@\"' --",
     "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"

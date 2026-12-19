@@ -115,7 +115,7 @@ schema, revision, time, block, counts, digest and restore owner.
 | --- | --- |
 | Node and naming | Have the chain operator retain its tested node recovery material, genesis and chain configuration, confirmed block hashes, deployment manifests, governance pins and naming registrations. The Town repository has no node backup command. |
 | Chain gateway | Capture policy and configuration revisions, `TOKENS` issuance and revocation history, `RateLimiter` and `ChainOpsDO` state. Reconcile post-snapshot revocations before any access resumes. Never reactivate an old token inventory wholesale. |
-| Discovery | Match a GraphDB snapshot, ontology revision, private custody graph and `INDEXER_STATE` at one cutoff. Preserve `watch:lastBlock` with its cursor, pending and retry lists, plus legacy `watch:retry` when present. |
+| Discovery | Capture the declared `KB_STORE`, its database snapshot, schema version, custody tokens and `INDEXER_STATE` at one cutoff. Preserve `watch:lastBlock` with its cursor, pending and retry lists, plus legacy `watch:retry` when present. |
 | Inference and Pulse | Preserve `BudgetDO`, service-vault receipts, `HeartbeatDO` and `InfraDO` state with source timestamps. Distinguish derived caches from accounting records. Hold inference if unresolved spend or reservations remain. |
 
 1. Stop writers. Capture consistent provider snapshots or documented
@@ -125,9 +125,12 @@ schema, revision, time, block, counts, digest and restore owner.
    no public routes, scheduled jobs or outbound production credentials.
 2. Confirm the node state and name registry against independent chain
    checkpoints. Have the host operator handle node recovery. Never replace
-   chain state from a public graph. Restore GraphDB and its matching watcher
-   checkpoint to the isolated target. A missing watcher state starts at
-   the latest block and skips historical changes.
+   chain state from the public index. Restore the declared database and its
+   matching watcher checkpoint to the isolated target. For the two shipped
+   towns both reader and indexer use `KB_STORE=d1`. Confirm both `KB_DB`
+   bindings name the same isolated database, its migrations match
+   `packages/town-kb/migrations`, and the second town has a separate database.
+   A missing watcher state starts at the latest block and skips historical changes.
 3. If a rebuild is needed, use a clean, isolated indexer checkout without
    inherited `.env` files. The CLI has historical network defaults. Pin
    `CHAIN_ID`, `RPC_URL`, `LOGS_RPC_URL`, `TLDS`, `DISCOVERY_REGISTRY_ID`,
@@ -135,22 +138,30 @@ schema, revision, time, block, counts, digest and restore owner.
    `RELATIONSHIP`, `ATTESTATION_REGISTRY` and `REGISTRY` to the verified
    recovery target. Only use an empty `REGISTRY` for a chain explicitly
    lacking that registry. Review the history windows and root coverage.
-   Set `GRAPHDB_URL` and `GRAPHDB_QUERY_URL` to the isolated write and read
-   endpoints. Block access to other targets. Only then use these **writes
-   to the recovery graph**, from the repository root.
+   Block access to other targets. For a D1 rebuild, stage a fresh local
+   SQLite file in the protected recovery directory using the indexer's
+   shared schema. From the repository root run the following only after
+   authorizing the configured chain reads.
 
    ~~~bash
-   pnpm --filter @ap-town/discovery-indexer run load-ontology
-   pnpm --filter @ap-town/discovery-indexer run index
+   KB_STORE=sqlite KB_SQLITE_PATH="${NEW_RECOVERY_FILE:?choose a fresh path}" \
+     pnpm --filter @ap-town/discovery-indexer run index
    ~~~
 
+   Follow [spec 459](../../specs/459-the-public-index-without-a-graph-database.md)
+   to load the reviewed data into an isolated D1 database. Check the reader
+   and writer against that same database. A stale GraphDB repository cannot
+   substitute for D1. Only a deployment explicitly using `KB_STORE=graphdb`
+   should restore the matching graph and ontology, with isolated
+   `GRAPHDB_URL` and `GRAPHDB_QUERY_URL` endpoints.
+
 4. Reject partial coverage, failed writes, unresolved refusals and incomplete
-   custody replacement. A graph run may have written a subset. Preserve
+   custody replacement. An index run may have written a subset. Preserve
    the last trusted snapshot. Resume a single isolated watcher from a
    verified checkpoint covering the rebuild interval. Confirm no missing
    blocks, pending work or retries and compare known names, owners, changed
-   registrations and custody membership against the chain. Never publish
-   the private membership graph.
+   registrations and custody membership against the chain. Keep the
+   private custody records out of public exports.
 5. Reconcile budgets, receipts and access history against changes after the
    cutoff. Keep the old resources available but isolated. Have the verifier
    approve the handoff and record any gap and elapsed time. If a check fails,

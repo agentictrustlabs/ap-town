@@ -8,7 +8,18 @@ Surfaced two ways: a **REST seam** the A2A agent calls (`GET /search`, `GET /age
 JSON-RPC** endpoint (`POST /mcp`: `initialize` / `tools/list` / `tools/call`). Mirrors `demo-bible-mcp`
 from `verifiable-content-demo`.
 
-Chain: **browser → demo-discovery-a2a → demo-discovery-mcp → GraphDB**.
+Chain: **browser → demo-discovery-a2a → demo-discovery-mcp → the declared store**.
+
+## The store is declared (spec 459)
+`KB_STORE = "d1"` reads the public index from the `KB_DB` database (`src/sql.ts`); `KB_STORE = "graphdb"` reads
+GraphDB (`src/graphdb.ts`). `src/store.ts` is the only place that chooses, and it chooses by the declaration alone —
+an unset value, or a declared store whose binding is missing, is an error; the other store is never tried.
+
+Every base read answers in the same shape from either: `/search` `/kinds` `/lookup` `/names` `/agents` `/agent` `/offerings`
+`/trust` `/facets` `/custody`, and `/kb/retrieve` (the vector index, neither store). The graph-only surfaces —
+`/kb/query`, `/kb/construct`, `/kb/schema`, `/ontology/term`, `/ontology/shapes` — answer **501** on D1 with a
+reason that names itself. `/kb/export` (D1 only) pages the index out as N-Triples for a domain that wants its own
+graph store.
 
 ## Agent service + custodial management
 This MCP is itself an **agent service**: it has (will have) a Smart Agent identity in agent-naming
@@ -38,7 +49,6 @@ mutating) through.
 | --- | --- | --- |
 | faithnet (34348) | `https://demo-discovery-mcp-faithnet.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://discovery-a2a.faithnet.io/kb/{query,retrieve}` (also `discovery-a2a.faithnet.town`) |
 | hopenet (34349) | `https://hopechain-discovery-mcp.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://discovery-a2a.hopenet.town/kb/{query,retrieve}` |
-| Base Sepolia demo | `https://demo-discovery-mcp.richardpedersen3.workers.dev/kb/{query,retrieve}` | `https://demo-discovery-a2a.richardpedersen3.workers.dev/kb/{query,retrieve}` |
 
 The request and answer bodies are unchanged (the registry returns the reader's status and JSON as they are).
 
@@ -46,7 +56,7 @@ Callers to repoint BEFORE this reader (or the indexer) deploys with `workers_dev
 
 1. ap-home `scripts/ask-truth.mts` (the `check:ask-truth` gate) — `KB` / `DISCOVERY_MCP_URL` → the faithnet row above.
 2. ap-home `scripts/fixture.mts` `publicKb.discovery`, read by `scripts/verify-kb-retrieve.mts` → the faithnet row.
-3. ap-demos `apps/demo-admin/src/lib/kb.ts` default `VITE_MCP_URL` → the Base Sepolia row (or faithnet).
+3. ap-demos `apps/demo-admin/src/lib/kb.ts` default `VITE_MCP_URL` → a live town's registry (the Base Sepolia demo town was retired 2026-12-19; that default now reaches nothing).
 4. ap-home `apps/home/src/lib/reindex.ts` (browser `POST /project` to the indexer, unauthenticated) and
    `scripts/set-service-facets.mts` — these are INDEXER mutations, not reads: the indexer requires
    `Authorization: Bearer <INDEXER_TOKEN>` and has no public hostname either. Remove the browser call (the

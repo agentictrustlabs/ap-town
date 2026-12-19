@@ -1,12 +1,14 @@
 // agent-indexer CLI — backfill every named Smart Agent into the discovery A-box.
 //
-//   GRAPHDB_URL=… npx tsx src/main.ts        # → SPARQL/GraphDB (agentkg.io) if set, else JSON-LD file
+//   KB_STORE=sqlite npx tsx src/main.ts      # → a SQLite file (no account, no server)
+//   KB_STORE=d1 …   npx tsx src/main.ts      # → the town's D1 database, over Cloudflare's API
+//   GRAPHDB_URL=… npx tsx src/main.ts        # → SPARQL/GraphDB if set, else a JSON-LD file (see store-from-env.ts)
 //   RPC_URL=… TLDS=me,org,svc npx tsx src/main.ts
 
 import { readFileSync, existsSync } from 'node:fs';
 import { lookup } from 'node:dns/promises';
 import { DiscoveryIndexer, type IndexerConfig } from './indexer.js';
-import { storeFromEnv } from './store.js';
+import { storeFromEnv } from './store-from-env.js';
 import { PROJECTORS } from './projectors.js';
 import { publicError } from './errors.js';
 import type { Address } from 'viem';
@@ -62,7 +64,7 @@ const cfg: IndexerConfig = {
   outbound: { resolveHost: async (host) => (await lookup(host, { all: true })).map((a) => a.address), requireResolution: true },
 };
 
-const store = storeFromEnv();
+const store = await storeFromEnv();
 console.log(`[agent-indexer] chain ${cfg.chainId} · TLDs [${cfg.tlds.join(', ')}] · store: ${store.describe()}`);
 console.log(`[agent-indexer] projectors: ${PROJECTORS.map((p) => p.kind).join(', ')}`);
 

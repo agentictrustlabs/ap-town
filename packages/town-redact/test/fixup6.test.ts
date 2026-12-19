@@ -34,7 +34,7 @@ describe('A. exact matching: public output that resembles a secret is left alone
   });
 
   it('discovery-mcp /kb/query returns public rows sharing long prefixes with planted secrets byte for byte', async () => {
-    const env = { GRAPHDB_QUERY_URL: 'https://indexer:Pw7secretGraphdb2026@graphdb.example/repositories/kb?token=KBQUERYTOKEN0123456', GRAPHDB_USER: 'indexer', GRAPHDB_PASSWORD: PASSWORD, GRAPHDB_TOKEN: TOKEN };
+    const env = { KB_STORE: 'graphdb', GRAPHDB_QUERY_URL: 'https://indexer:Pw7secretGraphdb2026@graphdb.example/repositories/kb?token=KBQUERYTOKEN0123456', GRAPHDB_USER: 'indexer', GRAPHDB_PASSWORD: PASSWORD, GRAPHDB_TOKEN: TOKEN };
     const rows = [PASSWORD.slice(0, -1), `${PASSWORD.slice(0, 12)}-public-label`, `${TOKEN.slice(0, 18)}`, 'KBQUERYTOKEN012345', 'https://graphdb.example/repositories/kb', 'indexer'];
     globalThis.fetch = (async () => Response.json({ head: { vars: ['v'] }, results: { bindings: rows.map((v) => ({ v: { type: 'literal', value: v } })) } })) as typeof fetch;
     const { default: w } = (await import(join(ROOT, 'apps/discovery-mcp/src/index.ts'))) as { default: { fetch: (r: Request, e: unknown, c: unknown) => Promise<Response> } };
@@ -91,7 +91,7 @@ describe('B. the four disclosures of review 6 (fix-up 6)', () => {
 
   it('B3: a GraphDB error echoing a password that contains `"` is not returned JSON-escaped by /kb/query', async () => {
     const PASSWORD = 'quo"te\\Pw-2026-secret';
-    const env = { GRAPHDB_QUERY_URL: 'https://graphdb.example/repositories/kb', GRAPHDB_USER: 'indexer', GRAPHDB_PASSWORD: PASSWORD };
+    const env = { KB_STORE: 'graphdb', GRAPHDB_QUERY_URL: 'https://graphdb.example/repositories/kb', GRAPHDB_USER: 'indexer', GRAPHDB_PASSWORD: PASSWORD };
     globalThis.fetch = (async () => new Response(`bad credentials for indexer:${PASSWORD}`, { status: 401 })) as typeof fetch;
     const { default: w } = (await import(join(ROOT, 'apps/discovery-mcp/src/index.ts'))) as { default: { fetch: (r: Request, e: unknown, c: unknown) => Promise<Response> } };
     const res = await w.fetch(new Request('https://w/kb/query', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: 'SELECT ?v WHERE { ?s ?p ?v }' }) }), env, ctx);

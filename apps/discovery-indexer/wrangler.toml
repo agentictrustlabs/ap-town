@@ -1,6 +1,6 @@
 # demo-discovery-indexer — targeted-projection HTTP trigger (POST /project). The batch `pnpm index` run
 # stays a Node script; this Worker exposes only the on-create projection the home calls.
-# Secrets (wrangler secret put): GRAPHDB_USER, GRAPHDB_PASSWORD, RPC_URL (funded RPC recommended).
+# Secrets (wrangler secret put --env <town>): RPC_URL, LOGS_RPC_URL; GRAPHDB_USER / GRAPHDB_PASSWORD only for a graph store.
 # INDEXER_TOKEN (secret): the bearer the mutating routes (POST /project, /shelf, /watch) require; unset ⇒ they refuse everyone. Binding-only: no workers.dev hostname.
 name = "demo-discovery-indexer"
 workers_dev = false
@@ -9,42 +9,12 @@ main = "src/worker.ts"
 compatibility_date = "2024-11-01"
 compatibility_flags = ["nodejs_compat"]
 
-[vars]
-GRAPHDB_URL = "https://graphdb.agentkg.io/repositories/smart-agents/statements"
-# Where each write is read back (SPARQL query endpoint of the same repository); unset, the HTTP result decides.
-GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents"
-CHAIN_ID = "84532"
-NAME_REGISTRY = "0x6629Cca40B008C0984a1Ca266Ca10A344420cac3"
-RESOLVER = "0xB890060dE1B3Fd2C78e1f0859da3883743eAD452"
-# AgentNameAttributeResolver (spec 280) — the NODE-keyed attribute store where a2aEndpoint / mcpEndpoint /
-# appContext / orgRole / serviceUrl / siteUrl actually live. This var was MISSING, so the Worker fell back to
-# the stale code default (0x3bed…, 3 subjects) instead of the deployed store (0xA15B…, 142 subjects) and every
-# node-keyed record read empty — which is why no apdisc:appContext / approf:a2aEndpoint triple exists in the
-# KB. Distinct from RESOLVER (the universal resolver used for resolveName/reverseResolveString).
-NAME_RESOLVER = "0xA15B0703716DC8634B74F97723618f74Af3AaA73"
-REGISTRY = "0xB18534CA9c679968132ca2a43E454f5fA341030D"
-PROFILE_RESOLVER = "0xfcd37F8dca26ead889922b22C169c21370bd352a"
-RELATIONSHIP = "0x0AF2455e3f76594E81d9042aD5FE22A5A35dc57f"
-ATTESTATION_REGISTRY = "0xD57f2e52395b9C99fAE8Abf823578faFe038f5B7"
-DISCOVERY_REGISTRY_ID = "urn:ap:registry:impact-agents"
-# Log scans (custody, watcher) use a public RPC with a 2000-block eth_getLogs range (Alchemy free = 10).
-LOGS_RPC_URL = "https://sepolia.base.org"
-WATCH_MAX_BLOCKS = "20000"
-
-# Event-driven watcher: a cron tick scans new blocks for naming/registry/custody events — plus naming-record
-# AttributeSet/Unset (node → SA via resolveName) and profile PropertySet edits (spec 314) — and re-projects
-# the affected agents (catches changes made OUTSIDE this home — other apps, CLI).
-[triggers]
-crons = ["* * * * *"]
-
-# Cursor (last block scanned) for the watcher.
-[[kv_namespaces]]
-binding = "INDEXER_STATE"
-id = "fc19d6789ce34373b6a759c819129434"
+# The top level is NOT a deployable environment: the Base Sepolia demo town it once described was retired on
+# 2026-12-19 and its Workers deleted. Deploy with `--env <town>`; a bare deploy is refused by the package script.
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────────
 # FAITHNET (Azure faithchain, chain 34348) — a PARALLEL universe: `wrangler deploy --env faithnet`.
-# Nothing here touches the production Worker above (Base Sepolia + smart-agents). Addresses come from
+# Addresses come from
 # packages/contracts/deployments-faithchain.json (the same table Field/Gather use). Faithnet names live under the
 # typed roots (spec 346); the untyped `.impact` root is retired (2026-11-10) and is not indexed.
 #
@@ -63,9 +33,7 @@ workers_dev = false
 preview_urls = false
 
 [env.faithnet.vars]
-GRAPHDB_URL = "https://graphdb.agentkg.io/repositories/smart-agents-faithnet/statements"
-# Where each write is read back (SPARQL query endpoint of the same repository); unset, the HTTP result decides.
-GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents-faithnet"
+KB_STORE = "d1"   # cut over from GraphDB 2026-12-19 (spec 459 §6); was repository `smart-agents-faithnet`
 CHAIN_ID = "34348"
 NAME_REGISTRY = "0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC"
 RESOLVER = "0x56B6FBe849356a1D89d024DcA8abf74BF828bF4f"
@@ -183,9 +151,7 @@ workers_dev = false
 preview_urls = false
 
 [env.hopenet.vars]
-GRAPHDB_URL = "https://graphdb.agentkg.io/repositories/smart-agents-hopechain/statements"
-# Where each write is read back (SPARQL query endpoint of the same repository); unset, the HTTP result decides.
-GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents-hopechain"
+KB_STORE = "d1"   # cut over from GraphDB 2026-12-19 (spec 459 §6); was repository `smart-agents-hopechain`
 CHAIN_ID = "34349"
 NAME_REGISTRY = "0x3DBf8B380FBeE9fF2C9669A763ca4Be6A03E989c"
 RESOLVER = "0xd51aBA0438c93dFf06d2FAe07787d3397b999122"
@@ -235,3 +201,30 @@ service = "imb-edge"   # estate impact-agent
 binding = "LANE_IMPACT_AGENT_2"
 service = "imb-runtime"   # estate impact-agent
 # <<< town:lanes hopenet
+
+# ── The public index on D1 (spec 459) — an environment that runs WITHOUT a graph database ─────────────────────────
+# Create the database once (`wrangler d1 create ap-public-index-<town>`), apply the schema
+# (`wrangler d1 migrations apply KB_DB --env <env> --remote`), and declare it in that environment:
+#
+#   [env.<env>.vars]
+#   KB_STORE = "d1"                      # and drop GRAPHDB_URL / GRAPHDB_QUERY_URL and the GRAPHDB_* secrets
+#
+#   [[env.<env>.d1_databases]]
+#   binding = "KB_DB"
+#   database_name = "ap-public-index-<town>"
+#   database_id = "<id from d1 create>"
+#   migrations_dir = "../../packages/town-kb/migrations"
+#
+# The indexer is the only writer; discovery-mcp binds the SAME database and only reads it. No other Worker binds it.
+
+[[env.faithnet.d1_databases]]
+binding = "KB_DB"
+database_name = "ap-public-index-faithnet"
+database_id = "7dd24e42-e2e1-45aa-aa50-29c83ed820d5"
+migrations_dir = "../../packages/town-kb/migrations"
+
+[[env.hopenet.d1_databases]]
+binding = "KB_DB"
+database_name = "ap-public-index-hopenet"
+database_id = "1d655521-2f86-46e2-a117-471174e19b71"
+migrations_dir = "../../packages/town-kb/migrations"
