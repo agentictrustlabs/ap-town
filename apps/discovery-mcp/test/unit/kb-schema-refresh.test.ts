@@ -3,7 +3,7 @@
 // once a minute per isolate (the P9-8 cost bound stays), and the answer states how stale it may be.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const env = { GRAPHDB_QUERY_URL: 'https://graphdb.invalid/repositories/kb' };
+const env = { KB_STORE: 'graphdb', GRAPHDB_QUERY_URL: 'https://graphdb.invalid/repositories/kb' };
 let count = 1;
 let selects = 0;
 

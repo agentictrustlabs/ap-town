@@ -13,7 +13,9 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import type { Address } from 'viem';
 import { DiscoveryIndexer, type IndexerConfig } from './indexer.js';
-import { SparqlGraphStore, type AgentNode } from './store.js';
+import { SparqlGraphStore, type AgentNode, type KbStore } from './store.js';
+import { SqlKbStore } from './sql-store.js';
+import { d1Binding, type D1Like } from '@ap-town/kb/d1';
 import { writeAgentPassages, type VectorWriter, type WorkersAi } from './vectors.js';
 import { publicError } from './errors.js';
 import { isShelfHint, projectShelfEntry, type ShelfDeps, type ShelfHint, type ShelfOutcome } from './shelf.js';
@@ -24,7 +26,12 @@ interface Env {
   /** Shared secret the callers of the mutating routes (/project, /shelf, /watch) present as `Authorization: Bearer`.
    *  Unset ⇒ those routes refuse every caller (fail closed). The cron and the queue do not come through HTTP. */
   INDEXER_TOKEN?: string;
-  GRAPHDB_URL: string;
+  /** Which store this deployment writes: `d1` (the `KB_DB` binding, spec 459) or `graphdb` (`GRAPHDB_URL`). Declared,
+   *  never inferred — one store per deployment, and an unset value is refused rather than guessed (ADR-0013). */
+  KB_STORE?: string;
+  /** The public index (D1). The indexer is its only writer. Required when `KB_STORE = "d1"`. */
+  KB_DB?: D1Like;
+  GRAPHDB_URL?: string;
   /** Where the store reads back each write (the repository's SPARQL query endpoint). Unset: the HTTP result decides. */
   GRAPHDB_QUERY_URL?: string;
   GRAPHDB_USER?: string;
@@ -120,7 +127,20 @@ function readWatchState(raw: string | null | undefined, legacyRetry: string | nu
 }
 const uniq = (xs: string[]): string[] => [...new Set(xs)];
 
-const store = (env: Env) => new SparqlGraphStore(env.GRAPHDB_URL, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD }, env.GRAPHDB_QUERY_URL);
+/** The store this deployment declares. A missing declaration, or a declared store whose binding or URL is absent, is an
+ *  error at the first write — never a second store tried in its place. */
+export function store(env: Pick<Env, 'KB_STORE' | 'KB_DB' | 'GRAPHDB_URL' | 'GRAPHDB_QUERY_URL' | 'GRAPHDB_USER' | 'GRAPHDB_PASSWORD'>): KbStore {
+  const kind = env.KB_STORE?.trim();
+  if (kind === 'd1') {
+    if (!env.KB_DB) throw new Error('KB_STORE is "d1" and no KB_DB database is bound');
+    return new SqlKbStore(d1Binding(env.KB_DB, 'D1 binding KB_DB'));
+  }
+  if (kind === 'graphdb') {
+    if (!env.GRAPHDB_URL?.trim()) throw new Error('KB_STORE is "graphdb" and GRAPHDB_URL is not configured');
+    return new SparqlGraphStore(env.GRAPHDB_URL, { user: env.GRAPHDB_USER, password: env.GRAPHDB_PASSWORD }, env.GRAPHDB_QUERY_URL);
+  }
+  throw new Error('KB_STORE is not configured — declare "d1" or "graphdb"');
+}
 
 type TickResult =
   | { ok: true; from: string; to: string; affected: number; projected: string[]; pending: number; retry: number; paused?: 'retry-full' }
@@ -209,7 +229,7 @@ function cfg(env: Env): IndexerConfig {
 
 /** Spec 413 — restate each projected agent's own public description as a retrieval passage. Never fatal to the
  *  A-box projection it follows: the KB row is written either way, and a passage that failed says so. */
-async function agentPassages(env: Env, nodes: AgentNode[], kb: SparqlGraphStore): Promise<{ passages: number | 'unbound' | { error: string }; passagesUntouched?: Array<{ smartAgent: string; reason: string }> }> {
+async function agentPassages(env: Env, nodes: AgentNode[], kb: KbStore): Promise<{ passages: number | 'unbound' | { error: string }; passagesUntouched?: Array<{ smartAgent: string; reason: string }> }> {
   if (!env.AI || !env.KB_VECTORS) return { passages: 'unbound' };
   try {
     // An agent whose offerings were not all observed takes them from the graph, read after the write (audit R9-4).
@@ -241,7 +261,7 @@ function shelfDeps(env: Env): ShelfDeps | null {
     contracts: c,
     ai: env.AI,
     vectors: env.KB_VECTORS,
-    sparqlUpdate: (u) => store(env).update(u),
+    works: store(env),
     previousIds: async (key) => { try { return JSON.parse((await kv.get(key)) ?? '[]') as string[]; } catch { return []; } },
     rememberIds: (key, ids) => kv.put(key, JSON.stringify(ids)),
     secretUrls: [env.RPC_URL, env.LOGS_RPC_URL, env.GRAPHDB_URL],
@@ -280,7 +300,7 @@ for (const route of ['/project', '/shelf', '/watch']) {
     return refused ? c.json({ ok: false, error: refused.error }, refused.status) : next();
   });
 }
-app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-indexer' }));
+app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-indexer', store: c.env.KB_STORE ?? null }));
 
 app.post('/project', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { agents?: unknown };

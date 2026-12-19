@@ -179,6 +179,9 @@ importers:
       '@agenticprimitives/verifiable-credentials':
         specifier: 0.0.0-alpha.47
         version: 0.0.0-alpha.47(@agenticprimitives/ontology@1.0.0-alpha.50)(@agenticprimitives/types@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3))
+      '@ap-town/kb':
+        specifier: workspace:*
+        version: link:../../packages/town-kb
       '@ap-town/redact':
         specifier: workspace:*
         version: link:../../packages/town-redact
@@ -213,6 +216,9 @@ importers:
       '@agenticprimitives/capability-claims':
         specifier: 0.0.0-alpha.50
         version: 0.0.0-alpha.50(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@3.22.3))
+      '@ap-town/kb':
+        specifier: workspace:*
+        version: link:../../packages/town-kb
       '@ap-town/redact':
         specifier: workspace:*
         version: link:../../packages/town-redact
@@ -481,6 +487,18 @@ importers:
       wrangler:
         specifier: 3.114.17
         version: 3.114.17(@cloudflare/workers-types@4.20260605.1)(@types/node@22.19.19)
+
+  packages/town-kb:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.7.0
+        version: 22.19.19
+      typescript:
+        specifier: 5.7.3
+        version: 5.7.3
+      vitest:
+        specifier: 4.1.8
+        version: 4.1.8(@types/node@22.19.19)(vite@8.0.16(@types/node@22.19.19)(esbuild@0.28.2)(tsx@4.22.4)(yaml@2.9.1))
 
   packages/town-model:
     dependencies:

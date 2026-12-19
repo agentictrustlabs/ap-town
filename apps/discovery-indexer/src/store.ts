@@ -10,6 +10,7 @@ import { iri, lit, num, bool, term, isIriRef, IRI_MAX } from './sparql-terms.js'
 import { CUSTODY_GRAPH, CUSTODY_MEMBER_CLASS, custodyMemberIri } from './custody.js';
 import { redactUrl } from './errors.js';
 import { clip } from '@ap-town/redact';
+import { PUBLISHED_WORK_TERMS as W, SHELF_GRAPH } from '@agenticprimitives/ontology';
 
 /** A first-class CHILD node a facet projects alongside the agent (spec 286 Offerings). It is its OWN
  *  subject (deterministic IRI), `rdf:type`d, linked from the agent via `linkPredicate`, and carries its own
@@ -102,6 +103,28 @@ export interface AboxStore {
   /** After `flush` of a whole-replacing store: why the snapshot was NOT replaced (it holds a later block, it cannot be read,
    *  no observation block was given), or null when it was. */
   readonly snapshotNotWritten?: string | null;
+}
+
+/** A published work (spec 413): a public AND owner-released shelf document, written after its release verified. */
+export interface PublishedWorkRecord {
+  iri: string;
+  /** The owner's Smart Agent address, lowercased. */
+  publisher: string;
+  title: string;
+  releaseId: string;
+  contentCommitment: string;
+  sourceEndpoint: string;
+  observedAt: string;
+  vectorIds: string[];
+}
+
+/** What the Worker and the operator scripts need of a store beyond the projection writes: the two reads and the
+ *  published-work writes. Both `SparqlGraphStore` (GraphDB) and `SqlKbStore` (SQLite / D1, spec 459) are one. */
+export interface KbStore extends AboxStore {
+  /** The offering descriptions the store holds for `n` now. Throws when it cannot be asked. */
+  storedOfferingDescriptions(n: AgentNode): Promise<string[]>;
+  putWork(work: PublishedWorkRecord): Promise<void>;
+  withdrawWork(workIri: string): Promise<void>;
 }
 
 const FACET_PRED: Record<string, string> = {
@@ -330,7 +353,7 @@ export function repositoryEndpoint(statementsUrl: string): string | null {
 
 /** GraphDB / SPARQL 1.1 Update store (agentkg.io). Enabled when GRAPHDB_URL is set. Idempotent: each
  *  agent's subject is DELETEd then re-INSERTed so re-runs converge (no duplicate triples). */
-export class SparqlGraphStore implements AboxStore {
+export class SparqlGraphStore implements KbStore {
   private pending: AgentNode[] = [];
   private custody: string[] | null = null;
   private custodyBlock = 0n;
@@ -544,18 +567,16 @@ export class SparqlGraphStore implements AboxStore {
     const res = await fetch(this.endpoint, { method: 'POST', headers: this.headers(), body: stmt });
     if (!res.ok) throw new Error(`SPARQL update failed: ${res.status} ${await res.text().catch(() => '')}`);
   }
-  describe() { return `SPARQL/GraphDB → ${redactUrl(this.endpoint)}${this.auth.user || this.auth.token || this.auth.gdbToken ? ' (authed)' : ' (no auth)'}${this.queryEndpoint ? '' : ' (no read-back: GRAPHDB_QUERY_URL unset)'}`; }
-}
-
-export function storeFromEnv(): AboxStore {
-  const url = process.env.GRAPHDB_URL;
-  if (url) {
-    return new SparqlGraphStore(url, {
-      token: process.env.GRAPHDB_TOKEN,
-      gdbToken: process.env.GRAPHDB_GDB_TOKEN,
-      user: process.env.GRAPHDB_USER,
-      password: process.env.GRAPHDB_PASSWORD,
-    }, process.env.GRAPHDB_QUERY_URL);
+  /** Spec 413 — a published work, in the shelf graph: its previous statements go and the new ones go in, one request. */
+  async putWork(w: PublishedWorkRecord): Promise<void> {
+    const work = iri(w.iri);
+    await this.update([
+      `DELETE WHERE { GRAPH ${iri(SHELF_GRAPH)} { ${work} ?p ?o } }`,
+      `INSERT DATA { GRAPH ${iri(SHELF_GRAPH)} {\n${work} a ${iri(W.PublishedWork)} ;\n  ${iri(W.publisher)} ${lit(w.publisher)} ;\n  ${iri(W.title)} ${lit(w.title)} ;\n  ${iri(W.releaseId)} ${lit(w.releaseId)} ;\n  ${iri(W.contentCommitment)} ${lit(w.contentCommitment)} ;\n  ${iri(W.sourceEndpoint)} ${lit(w.sourceEndpoint)} ;\n  ${iri(W.observedAt)} ${lit(w.observedAt)}${w.vectorIds.map((id) => ` ;\n  ${iri(W.vectorId)} ${lit(id)}`).join('')} .\n} }`,
+    ].join(';\n'));
   }
-  return new JsonLdFileStore(process.env.ABOX_OUT ?? 'abox-out/discovery-graph.jsonld');
+  async withdrawWork(workIri: string): Promise<void> {
+    await this.update(`DELETE WHERE { GRAPH ${iri(SHELF_GRAPH)} { ${iri(workIri)} ?p ?o } }`);
+  }
+  describe() { return `SPARQL/GraphDB → ${redactUrl(this.endpoint)}${this.auth.user || this.auth.token || this.auth.gdbToken ? ' (authed)' : ' (no auth)'}${this.queryEndpoint ? '' : ' (no read-back: GRAPHDB_QUERY_URL unset)'}`; }
 }

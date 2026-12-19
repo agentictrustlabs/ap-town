@@ -1,0 +1,19 @@
+{
+  "name": "@ap-town/kb",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The public index on SQLite (spec 459): the schema, the SQL seam and the vocabulary the discovery indexer (writer) and the discovery service (reader) share. Three transports: a D1 binding, Cloudflare's D1 REST API, and a SQLite file.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": { ".": "./src/index.ts", "./d1": "./src/d1.ts", "./node": "./src/node.ts" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.0",
+    "typescript": "5.7.3",
+    "vitest": "4.1.8"
+  }
+}
