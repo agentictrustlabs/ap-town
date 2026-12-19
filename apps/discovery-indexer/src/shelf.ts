@@ -23,8 +23,7 @@ import { parseSessionWrappedSignature, verifySessionLeafSignatureAt } from '@age
 import { fetchTextBounded, OUTBOUND_CARD_MAX_BYTES } from '@agenticprimitives/a2a/standard';
 import { hashDelegation } from '@agenticprimitives/delegation';
 import { canonicalDigest, computeLockDigest, computeReleaseId } from '@agenticprimitives/content-storage';
-import { PUBLISHED_WORK_TERMS as W, SHELF_GRAPH } from '@agenticprimitives/ontology';
-import { iri, lit } from './sparql-terms.js';
+import type { KbStore } from './store.js';
 import { writePassages, type VectorWriter, type WorkersAi } from './vectors.js';
 import { isChainAnswer, publicError } from './errors.js';
 
@@ -48,8 +47,8 @@ export interface ShelfDeps {
   contracts: { delegationManager: Address; universalSignatureValidator: Address; timestampEnforcer: Address } | null;
   ai: WorkersAi;
   vectors: VectorWriter;
-  /** Run a SPARQL 1.1 update against the A-box store. */
-  sparqlUpdate: (update: string) => Promise<void>;
+  /** Where a published work is recorded and withdrawn — the store, whichever one this deployment declares. */
+  works: Pick<KbStore, 'putWork' | 'withdrawWork'>;
   /** The ids a previous projection wrote for this document (derived state, the indexer's own KV). */
   previousIds: (key: string) => Promise<string[]>;
   rememberIds: (key: string, ids: string[]) => Promise<void>;
@@ -216,7 +215,7 @@ async function withdraw(deps: ShelfDeps, hint: ShelfHint, reason: string): Promi
   const key = `shelf:${hint.owner.toLowerCase()}:${hint.entryId}`;
   const prev = await deps.previousIds(key);
   if (prev.length) await deps.vectors.deleteByIds(prev);
-  await deps.sparqlUpdate(`DELETE WHERE { GRAPH ${iri(SHELF_GRAPH)} { ${iri(workIri(deps.chainId, hint.owner, hint.entryId))} ?p ?o } }`);
+  await deps.works.withdrawWork(workIri(deps.chainId, hint.owner, hint.entryId));
   await deps.rememberIds(key, []);
   return { status: 'withdrawn', owner: hint.owner, entryId: hint.entryId, reason, removed: prev.length };
 }
@@ -256,10 +255,10 @@ export async function projectShelfEntry(deps: ShelfDeps, hint: ShelfHint): Promi
   const stale = (await deps.previousIds(key)).filter((id) => !ids.includes(id));
   if (stale.length) await deps.vectors.deleteByIds(stale);
   const work = workIri(deps.chainId, owner, hint.entryId);
-  await deps.sparqlUpdate([
-    `DELETE WHERE { GRAPH ${iri(SHELF_GRAPH)} { ${iri(work)} ?p ?o } }`,
-    `INSERT DATA { GRAPH ${iri(SHELF_GRAPH)} {\n${iri(work)} a ${iri(W.PublishedWork)} ;\n  ${iri(W.publisher)} ${lit(owner.toLowerCase())} ;\n  ${iri(W.title)} ${lit(read.file.name)} ;\n  ${iri(W.releaseId)} ${lit(rel.releaseId)} ;\n  ${iri(W.contentCommitment)} ${lit(read.file.commitment!)} ;\n  ${iri(W.sourceEndpoint)} ${lit(endpoint)} ;\n  ${iri(W.observedAt)} ${lit(observedAt)}${ids.map((id) => ` ;\n  ${iri(W.vectorId)} ${lit(id)}`).join('')} .\n} }`,
-  ].join(';\n'));
+  await deps.works.putWork({
+    iri: work, publisher: owner.toLowerCase(), title: read.file.name, releaseId: rel.releaseId,
+    contentCommitment: read.file.commitment!, sourceEndpoint: endpoint, observedAt, vectorIds: ids,
+  });
   await deps.rememberIds(key, ids);
   return { status: 'projected', owner: hint.owner, entryId: hint.entryId, releaseId: rel.releaseId, passages: ids.length };
 }

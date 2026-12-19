@@ -1,24 +1,26 @@
 // demo-discovery-mcp — discovery MCP server (mirrors demo-bible-mcp from verifiable-content-demo). Tools
-// read the discovery knowledge base (GraphDB @ agentkg.io, populated by agent-indexer from agent-naming +
-// on-chain facets). Exposed two ways: a REST seam the A2A agent calls (GET /search, /agent — like bible's
+// read the discovery knowledge base — the public index the indexer projects from agent-naming + on-chain facets, held
+// in the store the deployment declares (D1, or GraphDB; spec 459). Exposed two ways: a REST seam the A2A agent calls (GET /search, /agent — like bible's
 // mcpGet/mcpPost) AND an MCP JSON-RPC endpoint (POST /mcp) for real MCP clients. Holds GraphDB creds
 // server-side; the browser never sees them. Chain: browser → demo-discovery-a2a → demo-discovery-mcp → GraphDB.
 
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { kbSchema } from './kb-schema.js';
 import { retrievePassages } from './retrieve.js';
-import { searchAgents, searchAgentsPage, lookupAgents, getAgent, getOfferings, getTrustFabric, listNames, listAgentsByContext, describeTerm, listShapes, checkCustody, runKbQuery, runKbConstruct, getFacets, SEARCH_MAX_LIMIT, InputBoundError, type Env } from './graphdb.js';
+// Every read goes through the store this deployment DECLARES (`KB_STORE`: the public index on D1, or GraphDB) — spec 459.
+import { searchAgentsPage, lookupAgents, getAgent, getOfferings, getTrustFabric, listNames, listAgentsByContext, describeTerm, listShapes, checkCustody, runKbQuery, runKbConstruct, kbSchema, getFacets, exportPage, storeLabel, storeKind, GraphQueriesNotServed, SEARCH_MAX_LIMIT, InputBoundError, type Env } from './store.js';
 import { withRedaction } from '@ap-town/redact';
 
 const app = new Hono<{ Bindings: Env }>();
 app.use('*', cors());
 
 // The configured KB URL is named by scheme and host only: its path, userinfo and query string can each hold a key.
-app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-mcp', kb: shownOrigin(c.env.GRAPHDB_QUERY_URL) }));
-function shownOrigin(raw: string | undefined): string | null {
-  try { const u = new URL(String(raw ?? '')); return `${u.protocol}//${u.host}`; } catch { return null; }
-}
+// The store is named by kind; a graph store's URL by scheme and host only (its path, userinfo and query can hold a key).
+app.get('/health', (c) => c.json({ ok: true, service: 'demo-discovery-mcp', ...storeLabel(c.env) }));
+
+/** A graph-only surface asked of the SQL index is 501 with the refusal's own words — not a 400 (the request is fine)
+ *  and never an empty answer. Anything else keeps the status the route gave it. */
+const graphOnly = (e: unknown, otherwise: 400 | 502): 400 | 501 | 502 => (e instanceof GraphQueriesNotServed ? 501 : otherwise);
 
 // Read-only SPARQL passthrough for the admin KB browser (T-box / C-box / A-box navigation). The KB is
 // world-readable (ADR-0040); update verbs are rejected + SELECTs capped in runKbQuery. CORS is open (above).
@@ -26,7 +28,7 @@ app.post('/kb/query', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { query?: string };
   if (!body.query) return c.json({ ok: false, error: 'query required' }, 400);
   try { return c.json({ ok: true, ...(await runKbQuery(c.env, body.query)) }); }
-  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 400); }
+  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, graphOnly(e, 400)); }
 });
 
 // THE GROUNDING CORPUS — spec 357 W2. What this store actually contains: the classes and properties that
@@ -37,7 +39,7 @@ app.post('/kb/query', async (c) => {
 // isolate (P9-8); the answer states its bound (`maxAgeSeconds`).
 app.get('/kb/schema', async (c) => {
   try { return c.json({ ok: true, ...(await kbSchema(c.env, { fresh: c.req.query('fresh') === '1' })) }); }
-  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
+  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, graphOnly(e, 502)); }
 });
 
 // THE ANSWER PATH — spec 357 §3. CONSTRUCT in, JSON-LD out, the query returned with it.
@@ -50,7 +52,18 @@ app.post('/kb/construct', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { query?: string };
   if (!body.query) return c.json({ ok: false, error: 'query required' }, 400);
   try { return c.json({ ok: true, ...(await runKbConstruct(c.env, body.query)) }); }
-  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 400); }
+  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, graphOnly(e, 400)); }
+});
+
+// THE PUBLIC INDEX AS N-TRIPLES — spec 459. A page of subjects at a time (`?after=<cursor>&limit=`), so a domain that
+// wants a graph store loads its own from here; `next` is the following page's cursor, absent on the last. Agents,
+// their offerings / relationships / attestations and published works, under the ontology's terms. Never custody
+// (ADR-0040). Served where the index is SQL — a graph store is queried directly.
+app.get('/kb/export', async (c) => {
+  try {
+    const page = await exportPage(c.env, c.req.query('after') ?? '', Number(c.req.query('limit') ?? 200));
+    return new Response(page.ntriples, { headers: { 'content-type': 'application/n-triples; charset=utf-8', 'x-kb-subjects': String(page.subjects), ...(page.next ? { 'x-kb-next': encodeURIComponent(page.next) } : {}), 'access-control-expose-headers': 'x-kb-next, x-kb-subjects' } });
+  } catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 501); }
 });
 
 // PASSAGES — spec 413. The nearest public passages to a query (agent descriptions + released public shelf works), each
@@ -172,11 +185,11 @@ app.get('/ontology/term', async (c) => {
   const term = c.req.query('term') ?? '';
   if (!term) return c.json({ ok: false, error: 'term (IRI or local name) required' }, 400);
   try { const t = await describeTerm(c.env, term); return t ? c.json({ ok: true, ...t }) : c.json({ ok: false, error: 'term not found' }, 404); }
-  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
+  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, graphOnly(e, 502)); }
 });
 app.get('/ontology/shapes', async (c) => {
   try { return c.json({ ok: true, shapes: await listShapes(c.env) }); }
-  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, 502); }
+  catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, graphOnly(e, 502)); }
 });
 
 // ── MCP JSON-RPC (streamable HTTP) ──
@@ -233,6 +246,14 @@ const TOOLS = [
   },
 ];
 
+/** Tools that read the ontology loaded into a graph store — offered only where one is declared. */
+const GRAPH_ONLY_TOOLS = new Set(['describe_term', 'list_shapes']);
+function toolsFor(env: Env) {
+  let sqlIndex = false;
+  try { sqlIndex = storeKind(env) === 'd1'; } catch { sqlIndex = false; }
+  return sqlIndex ? TOOLS.filter((t) => !GRAPH_ONLY_TOOLS.has(t.name)) : TOOLS;
+}
+
 app.post('/mcp', async (c) => {
   const req = (await c.req.json().catch(() => ({}))) as { id?: unknown; method?: string; params?: any };
   const reply = (result: unknown) => c.json({ jsonrpc: '2.0', id: req.id ?? null, result });
@@ -242,7 +263,7 @@ app.post('/mcp', async (c) => {
       case 'initialize':
         return reply({ protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'demo-discovery-mcp', version: '0.0.1' } });
       case 'tools/list':
-        return reply({ tools: TOOLS });
+        return reply({ tools: toolsFor(c.env) });
       case 'tools/call': {
         const { name, arguments: args = {} } = req.params ?? {};
         const out = name === 'search_agents'
@@ -277,7 +298,7 @@ app.post('/mcp', async (c) => {
   }
 });
 
-app.get('/', (c) => c.json({ service: 'demo-discovery-mcp', tools: TOOLS.map((t) => t.name), rest: ['/search?q=', '/names?limit=', '/agents?appContext=&orgRole=', '/agent?key=', '/offerings?key=', '/trust?key=', 'POST /lookup {agents:[0x…]}', 'POST /custody {subjectAgents,credential}'], mcp: 'POST /mcp' }));
+app.get('/', (c) => c.json({ service: 'demo-discovery-mcp', ...storeLabel(c.env), tools: toolsFor(c.env).map((t) => t.name), rest: ['/search?q=', '/names?limit=', '/agents?appContext=&orgRole=', '/agent?key=', '/offerings?key=', '/trust?key=', 'POST /lookup {agents:[0x…]}', 'POST /custody {subjectAgents,credential}'], mcp: 'POST /mcp' }));
 
 // Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
 export default withRedaction(app);

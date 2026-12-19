@@ -11,6 +11,9 @@ compatibility_flags = ["nodejs_compat"]
 port = 8790
 
 [vars]
+# WHICH STORE HOLDS THE PUBLIC INDEX (spec 459) — declared, never guessed: "graphdb" (the lines below) or "d1"
+# (the `KB_DB` database; then GRAPHDB_* is not read and no graph database is needed). One store per deployment.
+KB_STORE = "graphdb"
 GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents"
 
 # FAITHNET (chain 34348) — parallel universe over the `smart-agents-faithnet` GraphDB repository.
@@ -21,7 +24,7 @@ workers_dev = false
 preview_urls = false
 
 [env.faithnet.vars]
-GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents-faithnet"
+KB_STORE = "d1"   # cut over from GraphDB 2026-12-19 (spec 459 §6); was repository `smart-agents-faithnet`
 
 # Spec 413 — passage retrieval over the public tier (`POST /kb/retrieve`). Workers AI embeds the query; Vectorize holds
 # the passages the INDEXER wrote (agent descriptions + released public shelf works). This Worker holds no vault binding
@@ -49,7 +52,7 @@ workers_dev = false
 preview_urls = false
 
 [env.hopenet.vars]
-GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents-hopechain"
+KB_STORE = "d1"   # cut over from GraphDB 2026-12-19 (spec 459 §6); was repository `smart-agents-hopechain`
 
 [env.hopenet.ai]
 binding = "AI"
@@ -57,3 +60,30 @@ binding = "AI"
 [[env.hopenet.vectorize]]
 binding = "KB_VECTORS"
 index_name = "ap-public-kb-hopechain"
+
+# ── The public index on D1 (spec 459) — an environment that runs WITHOUT a graph database ─────────────────────────
+# Create the database once (`wrangler d1 create ap-public-index-<town>`), apply the schema
+# (`wrangler d1 migrations apply KB_DB --env <env> --remote`), and declare it in that environment:
+#
+#   [env.<env>.vars]
+#   KB_STORE = "d1"                      # and drop GRAPHDB_URL / GRAPHDB_QUERY_URL and the GRAPHDB_* secrets
+#
+#   [[env.<env>.d1_databases]]
+#   binding = "KB_DB"
+#   database_name = "ap-public-index-<town>"
+#   database_id = "<id from d1 create>"
+#   migrations_dir = "../../packages/town-kb/migrations"
+#
+# The indexer is the only writer; discovery-mcp binds the SAME database and only reads it. No other Worker binds it.
+
+[[env.faithnet.d1_databases]]
+binding = "KB_DB"
+database_name = "ap-public-index-faithnet"
+database_id = "7dd24e42-e2e1-45aa-aa50-29c83ed820d5"
+migrations_dir = "../../packages/town-kb/migrations"
+
+[[env.hopenet.d1_databases]]
+binding = "KB_DB"
+database_name = "ap-public-index-hopenet"
+database_id = "1d655521-2f86-46e2-a117-471174e19b71"
+migrations_dir = "../../packages/town-kb/migrations"

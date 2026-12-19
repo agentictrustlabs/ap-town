@@ -5,6 +5,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { type Hex } from 'viem';
 import { canonicalDigest } from '@agenticprimitives/content-storage';
 import { projectShelfEntry, workIri, type ShelfDeps, type ShelfFile } from '../src/shelf.js';
+import { SparqlGraphStore } from '../src/store.js';
 
 const owner = privateKeyToAccount('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d');
 const ORIGIN = 'https://carol.faithnet.ai';
@@ -50,7 +51,8 @@ function harness(opts: { file?: ShelfFile | null; text?: string; laneDown?: bool
     contracts: null,
     ai: { run: async (_m, inputs) => ({ data: (inputs.text as string[]).map(() => [0.1, 0.2]) }) },
     vectors: { upsert: async (v) => { log.upserted.push(...v.map((x) => x.id)); }, deleteByIds: async (ids) => { log.deleted.push(...ids); } },
-    sparqlUpdate: async (u) => { log.updates.push(u); },
+    // The graph store's own statements, captured where it would send them.
+    works: Object.assign(new SparqlGraphStore('https://graphdb.invalid/statements'), { update: async (u: string) => { log.updates.push(u); } }),
     previousIds: async () => opts.prev ?? [],
     rememberIds: async (k, ids) => { log.remembered.set(k, ids); },
   };

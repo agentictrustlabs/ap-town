@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import app from '../../src/index.js';
 
-const env = { GRAPHDB_QUERY_URL: 'https://graphdb.invalid/repositories/x' } as never;
+const env = { KB_STORE: 'graphdb', GRAPHDB_QUERY_URL: 'https://graphdb.invalid/repositories/x' } as never;
 const sa = (i: number) => '0x' + i.toString(16).padStart(40, '0');
 let queried: string[] = [];
 beforeEach(() => {
@@ -83,7 +83,7 @@ describe('exact reads are whole or refused (audit P9-8, fix-up)', () => {
 
 describe('/health names the KB without credentials (fix-up 4 sweep)', () => {
   it('no userinfo or query string of GRAPHDB_QUERY_URL in the public answer', async () => {
-    const res = await app.request('/health', {}, { GRAPHDB_QUERY_URL: 'https://u:PASSsecret7@graphdb.example/repositories/kb?token=TOKENsecret8' } as never);
+    const res = await app.request('/health', {}, { KB_STORE: 'graphdb', GRAPHDB_QUERY_URL: 'https://u:PASSsecret7@graphdb.example/repositories/kb?token=TOKENsecret8' } as never);
     const body = JSON.stringify(await res.json());
     expect(body).toContain('"kb":"https://graphdb.example"');
     expect(body).not.toMatch(/PASSsecret7|TOKENsecret8|repositories/);
@@ -96,7 +96,7 @@ describe('an upstream error body never carries a configured credential out (fix-
     vi.stubGlobal('fetch', async (u: unknown) => new Response(`MALFORMED QUERY at ${String(u)}`, { status: 400 }));
     try {
       const res = await app.request('/kb/query', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: 'SELECT ?s WHERE { ?s ?p ?o } LIMIT 5' }) },
-        { GRAPHDB_QUERY_URL: 'https://graphdb.example/repositories/kb?token=QTOKENsecret99' } as never);
+        { KB_STORE: 'graphdb', GRAPHDB_QUERY_URL: 'https://graphdb.example/repositories/kb?token=QTOKENsecret99' } as never);
       const body = await res.text();
       expect(body).toContain('GraphDB 400');
       expect(body).not.toContain('QTOKENsecret99');

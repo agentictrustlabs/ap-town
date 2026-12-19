@@ -10,6 +10,9 @@ compatibility_date = "2024-11-01"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
+# WHICH STORE HOLDS THE PUBLIC INDEX (spec 459) — declared, never guessed: "graphdb" (the lines below) or "d1"
+# (the `KB_DB` database; then GRAPHDB_* is not read and no graph database is needed). One store per deployment.
+KB_STORE = "graphdb"
 GRAPHDB_URL = "https://graphdb.agentkg.io/repositories/smart-agents/statements"
 # Where each write is read back (SPARQL query endpoint of the same repository); unset, the HTTP result decides.
 GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents"
@@ -63,9 +66,7 @@ workers_dev = false
 preview_urls = false
 
 [env.faithnet.vars]
-GRAPHDB_URL = "https://graphdb.agentkg.io/repositories/smart-agents-faithnet/statements"
-# Where each write is read back (SPARQL query endpoint of the same repository); unset, the HTTP result decides.
-GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents-faithnet"
+KB_STORE = "d1"   # cut over from GraphDB 2026-12-19 (spec 459 §6); was repository `smart-agents-faithnet`
 CHAIN_ID = "34348"
 NAME_REGISTRY = "0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC"
 RESOLVER = "0x56B6FBe849356a1D89d024DcA8abf74BF828bF4f"
@@ -183,9 +184,7 @@ workers_dev = false
 preview_urls = false
 
 [env.hopenet.vars]
-GRAPHDB_URL = "https://graphdb.agentkg.io/repositories/smart-agents-hopechain/statements"
-# Where each write is read back (SPARQL query endpoint of the same repository); unset, the HTTP result decides.
-GRAPHDB_QUERY_URL = "https://graphdb.agentkg.io/repositories/smart-agents-hopechain"
+KB_STORE = "d1"   # cut over from GraphDB 2026-12-19 (spec 459 §6); was repository `smart-agents-hopechain`
 CHAIN_ID = "34349"
 NAME_REGISTRY = "0x3DBf8B380FBeE9fF2C9669A763ca4Be6A03E989c"
 RESOLVER = "0xd51aBA0438c93dFf06d2FAe07787d3397b999122"
@@ -235,3 +234,30 @@ service = "imb-edge"   # estate impact-agent
 binding = "LANE_IMPACT_AGENT_2"
 service = "imb-runtime"   # estate impact-agent
 # <<< town:lanes hopenet
+
+# ── The public index on D1 (spec 459) — an environment that runs WITHOUT a graph database ─────────────────────────
+# Create the database once (`wrangler d1 create ap-public-index-<town>`), apply the schema
+# (`wrangler d1 migrations apply KB_DB --env <env> --remote`), and declare it in that environment:
+#
+#   [env.<env>.vars]
+#   KB_STORE = "d1"                      # and drop GRAPHDB_URL / GRAPHDB_QUERY_URL and the GRAPHDB_* secrets
+#
+#   [[env.<env>.d1_databases]]
+#   binding = "KB_DB"
+#   database_name = "ap-public-index-<town>"
+#   database_id = "<id from d1 create>"
+#   migrations_dir = "../../packages/town-kb/migrations"
+#
+# The indexer is the only writer; discovery-mcp binds the SAME database and only reads it. No other Worker binds it.
+
+[[env.faithnet.d1_databases]]
+binding = "KB_DB"
+database_name = "ap-public-index-faithnet"
+database_id = "7dd24e42-e2e1-45aa-aa50-29c83ed820d5"
+migrations_dir = "../../packages/town-kb/migrations"
+
+[[env.hopenet.d1_databases]]
+binding = "KB_DB"
+database_name = "ap-public-index-hopenet"
+database_id = "1d655521-2f86-46e2-a117-471174e19b71"
+migrations_dir = "../../packages/town-kb/migrations"

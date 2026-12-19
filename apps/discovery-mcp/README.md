@@ -8,7 +8,18 @@ Surfaced two ways: a **REST seam** the A2A agent calls (`GET /search`, `GET /age
 JSON-RPC** endpoint (`POST /mcp`: `initialize` / `tools/list` / `tools/call`). Mirrors `demo-bible-mcp`
 from `verifiable-content-demo`.
 
-Chain: **browser → demo-discovery-a2a → demo-discovery-mcp → GraphDB**.
+Chain: **browser → demo-discovery-a2a → demo-discovery-mcp → the declared store**.
+
+## The store is declared (spec 459)
+`KB_STORE = "d1"` reads the public index from the `KB_DB` database (`src/sql.ts`); `KB_STORE = "graphdb"` reads
+GraphDB (`src/graphdb.ts`). `src/store.ts` is the only place that chooses, and it chooses by the declaration alone —
+an unset value, or a declared store whose binding is missing, is an error; the other store is never tried.
+
+Every base read answers in the same shape from either: `/search` `/lookup` `/names` `/agents` `/agent` `/offerings`
+`/trust` `/facets` `/custody`, and `/kb/retrieve` (the vector index, neither store). The graph-only surfaces —
+`/kb/query`, `/kb/construct`, `/kb/schema`, `/ontology/term`, `/ontology/shapes` — answer **501** on D1 with a
+reason that names itself. `/kb/export` (D1 only) pages the index out as N-Triples for a domain that wants its own
+graph store.
 
 ## Agent service + custodial management
 This MCP is itself an **agent service**: it has (will have) a Smart Agent identity in agent-naming
