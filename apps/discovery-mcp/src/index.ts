@@ -8,7 +8,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { retrievePassages } from './retrieve.js';
 // Every read goes through the store this deployment DECLARES (`KB_STORE`: the public index on D1, or GraphDB) — spec 459.
-import { searchAgentsPage, lookupAgents, getAgent, getOfferings, getTrustFabric, listNames, listAgentsByContext, describeTerm, listShapes, checkCustody, runKbQuery, runKbConstruct, kbSchema, getFacets, exportPage, storeLabel, storeKind, GraphQueriesNotServed, SEARCH_MAX_LIMIT, InputBoundError, type Env } from './store.js';
+import { searchAgentsPage, listAgentsByKind, lookupAgents, getAgent, getOfferings, getTrustFabric, listNames, listAgentsByContext, describeTerm, listShapes, checkCustody, runKbQuery, runKbConstruct, kbSchema, getFacets, exportPage, storeLabel, storeKind, GraphQueriesNotServed, SEARCH_MAX_LIMIT, InputBoundError, type Env } from './store.js';
 import { withRedaction } from '@ap-town/redact';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -142,6 +142,17 @@ app.get('/agent', async (c) => {
 
 // Offerings (spec 286): the crawled per-skill Offerings an agent advertises (from its public A2A card,
 // host-asserted + provenance). The full per-skill set the matcher ranks over, queryable offline.
+// A LISTING BY KIND (spec 459 §3.1): `?kind=person|org|service`, `?agentType=<derived type>`, `?tld=<name root>` — at
+// least one. Filters declared facts, never words: an empty answer means the directory holds none of that kind. This
+// is the fixed read for "what organizations are there"; `/facets` gives the counts. Same shape from either store.
+app.get('/kinds', async (c) => {
+  const filter = { kind: c.req.query('kind'), agentType: c.req.query('agentType'), tld: c.req.query('tld') };
+  try {
+    const page = await listAgentsByKind(c.env, filter, Number(c.req.query('limit') ?? 100));
+    return c.json({ ok: true, filter, ...page });
+  } catch (e) { return c.json({ ok: false, error: String((e as Error).message) }, e instanceof InputBoundError ? 400 : 502); }
+});
+
 // Facets for the discovery filters (spec 346 §8.5): distinct declared agent types / root kinds / capability ids /
 // suffixes with agent counts — grouped aggregates, flat cost. Public, on-chain-derived facts only (ADR-0040).
 app.get('/facets', async (c) => {
@@ -210,6 +221,11 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { appContext: { type: 'string' }, orgRole: { type: 'string' }, limit: { type: 'number' } }, required: ['appContext'] },
   },
   {
+    name: 'list_agents_by_kind',
+    description: 'List public agents of a KIND: kind (person | org | service), agentType (person, org, team, service, workspace, treasury, registry, church, household, circle) and/or tld (a name root such as "org"). Filters declared facts, not words; an empty result means the directory holds none.',
+    inputSchema: { type: 'object', properties: { kind: { type: 'string' }, agentType: { type: 'string' }, tld: { type: 'string' }, limit: { type: 'number' } } },
+  },
+  {
     name: 'get_agent',
     description: 'Get the full A-box node (all on-chain facets) for one agent by name (e.g. "lbsb.svc") or Smart Agent address (0x…).',
     inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
@@ -270,6 +286,8 @@ app.post('/mcp', async (c) => {
           ? { ok: true, maxLimit: SEARCH_MAX_LIMIT, ...(await searchAgentsPage(c.env, String(args.q ?? ''), Number(args.limit ?? 25))) }
           : name === 'list_names'
             ? { ok: true, names: await listNames(c.env, Number(args.limit ?? 100)) }
+          : name === 'list_agents_by_kind'
+            ? { ok: true, ...(await listAgentsByKind(c.env, { kind: args.kind ? String(args.kind) : undefined, agentType: args.agentType ? String(args.agentType) : undefined, tld: args.tld ? String(args.tld) : undefined }, Number(args.limit ?? 100))) }
           : name === 'list_agents_by_context'
             ? { ok: true, agents: await listAgentsByContext(c.env, String(args.appContext ?? ''), String(args.orgRole ?? ''), Number(args.limit ?? 100)) }
           : name === 'get_agent'

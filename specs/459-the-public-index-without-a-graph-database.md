@@ -84,6 +84,16 @@ offerings) and passage retrieval are unaffected.
 ontology's terms; never a custody token. This is the bridge for a domain that wants a graph store: load the export,
 load the ontology (`load-ontology`), query there.
 
+### 3.1 The fixed read that replaces the common generated query (added 2026-12-19)
+
+The generated query's everyday use was a listing by KIND — "what organizations are out there" — which a keyword
+search cannot answer (nothing is *called* "organizations"). That no longer needs a graph store: `GET /kinds`
+(`?kind=person|org|service`, `?agentType=<derived type>`, `?tld=<name root>`, at least one) filters declared facts in
+either store and returns the search page shape; `/facets` gives the counts. An empty answer there is a true
+emptiness. The MCP tool is `list_agents_by_kind`. Estates offer `kb.question` only where they declare
+`KB_GRAPH_QUERIES = "on"` (ap-home); the Ask's `list_agents_by_kind` tool is the Ring 0 half
+(`@agenticprimitives/context`).
+
 Search keeps its meaning: every word of three or more characters must appear somewhere in the agent's public text;
 results are ordered by name, unranked. (Full-text ranking is a later choice, made on evidence.)
 

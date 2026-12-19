@@ -1,6 +1,6 @@
 // demo-discovery-a2a — the discovery agent surface (mirrors demo-bible-a2a). Advertises a
 // `discover-agents` skill and orchestrates the discovery MCP over the knowledge base: query → MCP
-// search_agents → rank → best agents (+ evidence). Browser → A2A → MCP → GraphDB.
+// search_agents → rank → best agents (+ evidence). Browser → A2A → MCP → the public index.
 //
 // v1 ranking is lexical + facet-richness; this is the seam where INTENT + MANDATE matching grows — the
 // agent will parse a stated intent/mandate, expand it (skills/geo/trust), query the graph, and return the
@@ -746,13 +746,13 @@ app.post('/discover', async (c) => {
     droppedByMandates: dropped,
     // Per-mandate elimination counts so a UI can say WHICH filter emptied the list (design 2026-08-30).
     droppedBy,
-    source: 'discovery-mcp → GraphDB (agentic-trust ontology: T-box + C-box SHACL + A-box)',
+    source: 'discovery-mcp → the public index (chain-derived facts under the agentic-trust ontology)',
     results: ranked,
   });
 });
 
 // Agent detail — the full A-box node for one agent (every on-chain facet), via the MCP get_agent tool.
-// Browser → A2A → MCP → GraphDB, same as discovery.
+// Browser → A2A → MCP → the public index, same as discovery.
 app.get('/agent', async (c) => {
   const key = c.req.query('key') ?? '';
   if (!key) return c.json({ ok: false, error: 'key (name or 0x SA) required' }, 400);
@@ -761,7 +761,7 @@ app.get('/agent', async (c) => {
 });
 
 // Offerings (spec 286) — the crawled per-skill Offerings one agent advertises (from its public A2A card,
-// host-asserted + provenance). Browser → A2A → MCP → GraphDB. The drill-down behind a discovery result.
+// host-asserted + provenance). Browser → A2A → MCP → the public index. The drill-down behind a discovery result.
 // Facets for the search filters — proxied straight through (same pattern as /offerings, /trust).
 app.get('/facets', async (c) => {
   const r = await mcpGet(c.env, '/facets').catch((e) => ({ ok: false, error: String(e) }));
@@ -776,7 +776,7 @@ app.get('/offerings', async (c) => {
 });
 
 // Trust fabric (G1) — one agent's relationship edges + attestations, the evidence behind its trust score.
-// Browser → A2A → MCP → GraphDB. Returned nothing for every agent before the projector/store fix.
+// Browser → A2A → MCP → the public index. Returned nothing for every agent before the projector/store fix.
 app.get('/trust', async (c) => {
   const key = c.req.query('key') ?? '';
   if (!key) return c.json({ ok: false, error: 'key (name or 0x SA) required' }, 400);
@@ -786,7 +786,7 @@ app.get('/trust', async (c) => {
 
 // Custody check (ADR-0040) — which candidate agents does the viewer's credential custody? Proxies the MCP
 // check_custody tool (exact-match over opaque, on-chain-reproducible membership tokens). Browser → A2A →
-// MCP → GraphDB. The credential is the viewer's own on-chain identifier (EOA / passkey digest); nothing is
+// MCP → the public index. The credential is the viewer's own on-chain identifier (EOA / passkey digest); nothing is
 // stored, and the answer reveals nothing the chain doesn't.
 // The reader's status is passed through (fix-up 2): its 400 ("more than 500 agents", "not a credential") is a
 // refusal of THIS request, and a caller must be able to tell it from "custodies none" and from "reader down" (502).
