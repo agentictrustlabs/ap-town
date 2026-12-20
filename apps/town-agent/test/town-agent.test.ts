@@ -1,6 +1,6 @@
 import { describe as d, expect, it } from 'vitest';
 import { TOWNS } from '@ap-town/town-model';
-import worker, { answer, api, cardFor, claimedByTown, intentOf, type RosterRead } from '../worker/index';
+import worker, { answer, api, cardFor, publicOrigin, claimedByTown, intentOf, type RosterRead } from '../worker/index';
 import toml from '../wrangler.toml?raw';
 import type { MessageV1 } from '@agenticprimitives/a2a/standard';
 
@@ -372,5 +372,17 @@ d('/sso-logout (a Home sign-out passes through)', () => {
     expect(good).toContain('"ap-town.signed-out"');
     expect(good).toContain('["ap-town.home-session","ap-town.connecting"]');
     expect(await page('https://www.faithnet.me.evil.test/logout')).toContain('location.replace("/")');
+  });
+});
+
+d('the public origin', () => {
+  const withHosts = (hosts: string[]) => ({ ...town, services: town.services.map((s) => (s.id === 'town-agent' ? { ...s, hosts } : s)) });
+  it('is the domain listed first in the stored manifest when the deploy-time host is listed after it', () => {
+    expect(publicOrigin(withHosts(['commons.example.org', 't-town-agent.acct.workers.dev']), 'https://t-town-agent.acct.workers.dev/')).toBe('https://commons.example.org');
+  });
+  it('is PUBLIC_ORIGIN otherwise', () => {
+    expect(publicOrigin(withHosts(['town.example']), 'https://town.example')).toBe('https://town.example');
+    expect(publicOrigin(withHosts(['other.example', 'more.example']), 'https://town.example/')).toBe('https://town.example');
+    expect(publicOrigin(withHosts([]), 'https://town.example')).toBe('https://town.example');
   });
 });
