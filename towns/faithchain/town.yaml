@@ -128,6 +128,7 @@ estates:
   # On the town's accounts, on default hosts: no zone of its own, so its agents are reached through its edge by
   # name, and the town reaches its edge and runtime through the lanes below.
   - id: test-one
+    status: stopped
     repo: agentictrustlabs/ap-home
     home: https://test-one-home.vercel.app
     edge: https://test-one-edge.richardpedersen3.workers.dev
@@ -163,6 +164,7 @@ estates:
   # On the town's accounts, on default hosts: no zone of its own, so its agents are reached through its edge by
   # name, and the town reaches its edge and runtime through the lanes below.
   - id: test-three
+    status: stopped
     repo: agentictrustlabs/ap-home
     home: https://test-three-home.vercel.app
     edge: https://test-three-edge.richardpedersen3.workers.dev
