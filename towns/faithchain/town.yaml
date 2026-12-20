@@ -231,22 +231,6 @@ estates:
     kms: { tenant: front-range-churches }
     workers: [front-range-churches-runtime, front-range-churches-vault, front-range-churches-edge, front-range-churches-home-mcp, front-range-churches-approval]
     vercelProjects: [front-range-churches-home]
-
-  # "Front Range Dry" — created with the one-click builder (faithnet.town).
-  # On the town's accounts, on default hosts: no zone of its own, so its agents are reached through its edge by
-  # name, and the town reaches its edge and runtime through the lanes below.
-  - id: frc-dry
-    repo: agentictrustlabs/ap-home
-    home: https://frc-dry-home.vercel.app
-    edge: https://frc-dry-edge.richardpedersen3.workers.dev
-    a2a: https://frc-dry-runtime.richardpedersen3.workers.dev
-    lanes:
-      "frc-dry-edge.richardpedersen3.workers.dev": frc-dry-edge
-      "frc-dry-runtime.richardpedersen3.workers.dev": frc-dry-runtime
-    nameRoots: [me, org, team, svc, workspace, treasury, registry, church, circle]
-    kms: { tenant: frc-dry }
-    workers: [frc-dry-runtime, frc-dry-vault, frc-dry-edge, frc-dry-home-mcp, frc-dry-approval]
-    vercelProjects: [frc-dry-home]
 services:
   # ── The town's own services (deployed from this repository) ───────────────────────────────────────────────
   - id: registry
