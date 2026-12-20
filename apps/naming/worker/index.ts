@@ -2,7 +2,7 @@
 // app for everything else. It READS the chain through the town's gateway and asks the town's registry one question
 // ("is this agent listed?"); it holds no key, stores nothing, and writes nowhere. A claim or a change is signed by the
 // owner's own account at their Home (spec 429 D2).
-import { ssoLogoutPage, TOWNS, type TownManifest } from '@ap-town/town-model';
+import { ssoLogoutPage, currentTown, hydrateTown, type TownDataKv, type TownManifest } from '@ap-town/town-model';
 import { isAddress } from 'viem';
 import type { Address, ApiError } from '../src/api-types';
 import { PENDING_KEY, SESSION_KEY, SIGNED_OUT_KEY } from '../src/session-keys';
@@ -17,6 +17,8 @@ import { withRedaction } from '@ap-town/redact';
 
 interface Env {
   TOWN: string;
+  /** The town's store: estates written at runtime through the town agent's registry (see hydrateTown). */
+  TOWN_DATA?: TownDataKv;
   /** SECRET: the town's chain gateway with this Worker's own read-only app token. */
   RPC_URL: string;
   /** The town's chain gateway as a SERVICE BINDING. Same account, so reaching it by hostname hangs under
@@ -36,9 +38,7 @@ const json = (body: unknown, status = 200, maxAge = 0): Response =>
 const fail = (status: number, error: string, detail?: string): Response => json({ error, ...(detail ? { detail } : {}) } satisfies ApiError, status);
 
 function townOf(env: Env): TownManifest {
-  const t = TOWNS[env.TOWN];
-  if (!t) throw new Error(`TOWN "${env.TOWN}" is not a town this build knows`);
-  return t;
+  return currentTown(env);
 }
 
 /**
@@ -135,6 +135,8 @@ async function api(url: URL, env: Env): Promise<Response> {
 // Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
 export default withRedaction({
   async fetch(req: Request, env: Env, exec: ExecutionContext): Promise<Response> {
+    // Read the town store now; a failure surfaces at the first route that needs the town, as before.
+    await hydrateTown(env).catch(() => undefined);
     const url = new URL(req.url);
     // A Home's sign-out passes through here, ahead of the app, so the page runs before anything restores a session.
     if (req.method === 'GET' && url.pathname === '/sso-logout') return ssoLogoutPage(townOf(env), url, { marker: SIGNED_OUT_KEY, clear: [SESSION_KEY, PENDING_KEY] });
