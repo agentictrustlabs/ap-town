@@ -128,6 +128,17 @@ export function releaseFor(town: string, origin: string): CardReleaseV1 | null {
   return r.origin.replace(/\/$/, '') === origin.replace(/\/$/, '') ? r : null;
 }
 
+/** This agent's public origin. A domain put in front of the town agent later is DATA (the stored manifest lists it
+ *  first among the town agent's hosts, the deploy-time address after it), so the agent names it with no redeploy.
+ *  Otherwise — and for any town whose manifest does not list the deploy-time host — PUBLIC_ORIGIN, as before. */
+export function publicOrigin(town: TownManifest, envOrigin: string): string {
+  const base = envOrigin.replace(/\/$/, '');
+  const hosts = town.services.find((s) => s.id === 'town-agent')?.hosts ?? [];
+  let host: string;
+  try { host = new URL(base).host; } catch { return base; }
+  return hosts.length > 1 && hosts.includes(host) && hosts[0] !== host ? 'https://' + hosts[0] : base;
+}
+
 export function cardFor(town: TownManifest, origin: string): AgentCardV1 {
   return {
     name: `${town.town} town`,
@@ -786,7 +797,7 @@ export async function api(path: string, url: URL, env: Env, town: TownManifest, 
 /** The sampler: every five minutes (wrangler `[triggers]`), one pass over every source into the store. */
 export async function takeSample(env: Env, town: TownManifest): Promise<number> {
   if (!env.HEARTBEAT) return 0;
-  const samples = await samplePulse(town, env as PulseEnv, fetchProbe, fetch, new URL(env.PUBLIC_ORIGIN).host);
+  const samples = await samplePulse(town, env as PulseEnv, fetchProbe, fetch, new URL(publicOrigin(town, env.PUBLIC_ORIGIN)).host);
   const store = env.HEARTBEAT.get(env.HEARTBEAT.idFromName(town.town));
   await store.fetch('https://pulse/put', { method: 'POST', body: JSON.stringify(samples) });
   // Once an hour (the first pass of the hour) the day's rollup goes to the context agents' vaults — the record (436 §5.5 T2).
@@ -813,7 +824,7 @@ export default withRedaction({
   },
   async fetch(req: Request, env: Env): Promise<Response> {
     const town = await hydrateTown(env);
-    const origin = env.PUBLIC_ORIGIN.replace(/\/$/, '');
+    const origin = publicOrigin(town, env.PUBLIC_ORIGIN);
     const url = new URL(req.url);
     const selfHost = new URL(origin).host;
     const card = cardFor(town, origin);
