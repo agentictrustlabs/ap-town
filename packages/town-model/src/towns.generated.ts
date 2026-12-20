@@ -381,6 +381,42 @@ export const TOWNS: Readonly<Record<string, TownManifest>> = {
         "vercelProjects": [
           "coach-assist-home"
         ]
+      },
+      {
+        "id": "front-range-churches",
+        "repo": "agentictrustlabs/ap-home",
+        "home": "https://front-range-churches-home.vercel.app",
+        "edge": "https://front-range-churches-edge.richardpedersen3.workers.dev",
+        "a2a": "https://front-range-churches-runtime.richardpedersen3.workers.dev",
+        "lanes": {
+          "front-range-churches-edge.richardpedersen3.workers.dev": "front-range-churches-edge",
+          "front-range-churches-runtime.richardpedersen3.workers.dev": "front-range-churches-runtime"
+        },
+        "nameRoots": [
+          "me",
+          "org",
+          "team",
+          "svc",
+          "workspace",
+          "treasury",
+          "registry",
+          "church",
+          "circle"
+        ],
+        "estateName": "front-range-churches.estate",
+        "kms": {
+          "tenant": "front-range-churches"
+        },
+        "workers": [
+          "front-range-churches-runtime",
+          "front-range-churches-vault",
+          "front-range-churches-edge",
+          "front-range-churches-home-mcp",
+          "front-range-churches-approval"
+        ],
+        "vercelProjects": [
+          "front-range-churches-home"
+        ]
       }
     ],
     "services": [
