@@ -81,6 +81,24 @@ Then `pnpm check` (`check:town` — hosts do not collide, every estate has its o
 `check:no-estate-binding` — a town Worker binds only town Workers or a declared lane) and `pnpm gen:town`, which
 writes what the manifest decides into the apps. `pnpm probe:town` reports every listed service's health.
 
+### Or keep the manifest in the town's store, with no commit here
+
+A town Worker with a `TOWN_DATA` binding (one KV namespace per town) reads its town from that store when it runs:
+the store's `manifest` replaces the town-level rows, and each `estate:<id>` record is laid over the estates by id.
+The composed town meets the same rules `pnpm check:town` applies, and a store that would break them is ignored and
+reported, never served. So a new town needs no `town.yaml` in this repository and no `gen:town`:
+
+- `PUT /api/registry/manifest` on the town agent, with the town ops token, writes the manifest.
+- `PUT /api/registry/estates/<id>` writes an estate's row; `POST …/status` with `{status: "stopped" | "running"}`
+  stops or starts it; `PUT …/heartbeat` stores the token the town presents to its `/ops/heartbeat` (never served).
+- `PUT /api/registry/writers` (ops token) registers another writer — the create-estate site, the estate builder —
+  by the sha256 of its token. A writer writes estates, never the manifest.
+- `PUT /api/registry/descriptor` (ops token) stores the town's signed descriptor, served at
+  `/.well-known/ap-town.json`.
+
+No lanes: the town's Workers run with `global_fetch_strictly_public`, so they reach a same-account workers.dev
+estate by its address. A lane an existing manifest declares still works.
+
 ## 4. Stand up the services
 
 Deploy from this repository, in this order — each needs the one before it:

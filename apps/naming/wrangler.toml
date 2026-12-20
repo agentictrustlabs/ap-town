@@ -3,6 +3,10 @@
 name = "naming"
 main = "worker/index.ts"
 compatibility_date = "2026-05-20"
+# Fetches leave as if from the internet, so a town Worker reaches a same-account workers.dev Worker (an estate, a
+# sibling service) by its address instead of getting error 1042 back: no lane, no binding per estate, no redeploy
+# when an estate joins. Tested on the town account 2026-12-20 (without: 404 / 1042; with: 200).
+compatibility_flags = ["global_fetch_strictly_public"]
 
 [assets]
 directory = "./dist"

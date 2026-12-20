@@ -11,11 +11,12 @@
 //   GET  /sso-logout                       a Home's sign-out passes through: clears the session, back to the Home
 //   GET  everything else                   the Town portal (the built app in ./dist)
 import { createStandardA2aServer, type AgentCardV1, type MessageV1, type PartV1 } from '@agenticprimitives/a2a/standard';
-import { ssoLogoutPage, TOWNS, allMcpServers, attributeEndpoint, estateMcpServers, estateOf, estateRoster, placeAgent, placeAgents, sourceUrlOf, type AgentRosterRow, type InfraSampleV1, type TownManifest } from '@ap-town/town-model';
+import { ssoLogoutPage, currentTown, hydrateTown, type TownDataKv, allMcpServers, attributeEndpoint, estateMcpServers, estateOf, estateRoster, placeAgent, placeAgents, sourceUrlOf, type AgentRosterRow, type InfraSampleV1, type TownManifest } from '@ap-town/town-model';
 import { agentCardHost, contextAgentViews, describe, serviceViews, townSummary, type Probe, type ServiceView } from './signals';
 import { samplePulse, readPulse, type PulseSampleV1, type PulseEnv } from './pulse';
 import { recordDay, pulseRecordReadiness, contextAgents, type PulseRecordEnv } from './pulse-record';
 import { PERF_WINDOWS, operatorAuthorized, readPerformance, stepMsOf, type InfraRowV1, type PerfWindow } from './pulse-perf';
+import { descriptorResponse, registry } from './registry';
 import { readAsOperator, verifyHomeToken } from './steward';
 import { PENDING_KEY, SESSION_KEY, SIGNED_OUT_KEY } from '../app/session-keys';
 import { cardContentDigest } from '@agenticprimitives/agent-profile/a2a';
@@ -40,6 +41,8 @@ interface Env {
    *  deployment with real people on it: whoever opens the page can become that persona. */
   DEMO_CONNECT?: string;
   ESTATE_HEARTBEAT_TOKENS?: string;
+  /** The town's store: its estates, their heartbeat tokens and its descriptor, written at runtime (registry.ts). */
+  TOWN_DATA?: TownDataKv;
   HEARTBEAT?: DurableObjectNamespace;
   /** Spec 436 §5.5 — the Town Ask: the context agents (by name) whose vaults keep the Pulse's record and whose doors answer. */
   CONTEXT_AGENTS?: string;
@@ -100,10 +103,9 @@ async function probeMcp<T extends { probe?: string }>(servers: T[], probe: Probe
 
 const VERSION = '0.1.0';
 
+/** The town this Worker serves: the compiled manifest with the town's store laid over it (see hydrateTown). */
 export function townOf(env: Env): TownManifest {
-  const t = TOWNS[env.TOWN];
-  if (!t) throw new Error(`TOWN "${env.TOWN}" is not a town this build knows (${Object.keys(TOWNS).join(', ')})`);
-  return t;
+  return currentTown(env);
 }
 
 /** A released card bundle: the signed card, the key that signed it, and the agent's binding over both digests. */
@@ -807,10 +809,10 @@ export default withRedaction({
   // rollups, each estate's heartbeat. Infrastructure, cost and performance are the town MCP's three cadences on its
   // own Worker — this one holds no provider credential and reaches no provider (spec 437 §4).
   async scheduled(_ev: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(takeSample(env, townOf(env)));
+    ctx.waitUntil(hydrateTown(env).then((town) => takeSample(env, town)));
   },
   async fetch(req: Request, env: Env): Promise<Response> {
-    const town = townOf(env);
+    const town = await hydrateTown(env);
     const origin = env.PUBLIC_ORIGIN.replace(/\/$/, '');
     const url = new URL(req.url);
     const selfHost = new URL(origin).host;
@@ -857,6 +859,10 @@ export default withRedaction({
       if (!rel) return json({ error: 'no_release', detail: 'this town has no released card, so there is no binding' }, 404);
       return json({ ...rel.smartAgentBinding, verify: rel.verify }, 200, { 'cache-control': 'public, max-age=3600' });
     }
+    // The town's descriptor (who it is, its chain and contracts, its services), signed by the town and stored by its operator.
+    if (req.method === 'GET' && url.pathname === '/.well-known/ap-town.json') return descriptorResponse(env);
+    // The town's registry: estates, their status and heartbeat tokens, written at runtime (no commit, no redeploy).
+    if (url.pathname === '/api/registry' || url.pathname.startsWith('/api/registry/')) return registry(url.pathname.slice('/api/registry'.length).replace(/\/+$/, ''), req, env);
     if (url.pathname.startsWith('/api/')) {
       // Read-only, with two exceptions, both the operator's: tell the town MCP to collect now
       // (`POST /api/pulse/pass`), and write the day's record into the context agents' vaults

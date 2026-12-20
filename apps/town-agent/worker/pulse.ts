@@ -3,7 +3,7 @@
 // town of names in counts per root, and each estate's heartbeat (counts over a token-gated endpoint; never a name). Samples go into `HeartbeatDO` (SQL, 30
 // days, pruned by alarm) — a SERVING PLANE: wiping it loses trend lines, never a record. `/api/pulse` serves the latest
 // sample per kind and the series for a window. Pulled, aggregate, historical; the town never pushes into an estate.
-import { laneBindingFor, type TownManifest } from '@ap-town/town-model';
+import { laneBindingFor, TOWN_KEYS, type TownDataKv, type TownManifest } from '@ap-town/town-model';
 import { validateEstateHeartbeat, heartbeatIsStale, type EstateHeartbeatV1 } from '@agenticprimitives/harness/heartbeat';
 import type { Probe } from './signals';
 
@@ -64,6 +64,8 @@ export interface PulseEnv {
   TOWN_OPS_TOKEN?: string;
   /** JSON `estate id → token`; an estate without one is sampled as "unreadable", never as zeros. */
   ESTATE_HEARTBEAT_TOKENS?: string;
+  /** The town's store: an estate's heartbeat token at `hb:<id>`, written through the registry. Wins over the JSON secret. */
+  TOWN_DATA?: TownDataKv;
   /** Set by `pnpm gen:town` from the manifest's lanes: `<host>=<binding>,…` (see laneBindingFor). */
   LANE_ROUTES?: string;
   HEARTBEAT?: DurableObjectNamespace;
@@ -101,13 +103,12 @@ export async function samplePulse(town: TownManifest, env: PulseEnv, probe: Prob
   out.push({ kind: 'names', id: 'naming', at, ok: names.ok, payload: names.ok ? namesSampleOf(names.data) : null, ...(names.ok ? {} : { error: names.error }) });
   const tokens = (() => { try { return JSON.parse(env.ESTATE_HEARTBEAT_TOKENS ?? '{}') as Record<string, string>; } catch { return {}; } })();
   await Promise.all(town.estates.map(async (e) => {
-    const token = tokens[e.id];
+    const token = (env.TOWN_DATA ? await env.TOWN_DATA.get(TOWN_KEYS.heartbeat(e.id)) : null) ?? tokens[e.id];
     if (!token) { out.push({ kind: 'estate', id: e.id, at, ok: false, payload: null, error: 'no heartbeat token for this estate' }); return; }
     try {
-      // An estate with no zone of its own answers on a workers.dev host, which a same-account Worker cannot
-      // fetch (the request returns 404 — indistinguishable from "that endpoint is gone", which is how impact-agent
-      // first read as down while it was serving). The manifest declares such a host as a public LANE and
-      // `pnpm gen:town` binds it; reach goes through the binding, authority still through the estate's door.
+      // An estate on a same-account workers.dev host is reached by a plain fetch: the town's Workers run with
+      // `global_fetch_strictly_public`, so the request leaves as if from the internet instead of coming back 404
+      // (error 1042). A lane the manifest still declares is used when bound; new estates declare none.
       const url = `${e.a2a.replace(/\/$/, '')}/ops/heartbeat`;
       const req = new Request(url, { headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'user-agent': 'ap-town-agent' }, signal: AbortSignal.timeout(15_000) });
       const lane = laneBindingFor(env, new URL(url).hostname);

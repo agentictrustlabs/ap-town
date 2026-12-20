@@ -18,12 +18,14 @@
 // It has no route and no custom domain. Every answer is aggregate infrastructure fact: no person, no vault, no key.
 // It READS; nothing here acts (I8).
 import { Hono } from 'hono';
-import { TOWNS, attributeCost, attributeResource, dropSupersededCostRows, type CostMonthV1, type CostSampleV1, type InfraSampleV1, type ResourceOwnershipV1, type TownManifest } from '@ap-town/town-model';
+import { currentTown, hydrateTown, type TownDataKv, attributeCost, attributeResource, dropSupersededCostRows, type CostMonthV1, type CostSampleV1, type InfraSampleV1, type ResourceOwnershipV1, type TownManifest } from '@ap-town/town-model';
 import { collectCostPass, collectHourlyPass, collectStatusPass, type InfraEnv, type InfraPass } from './infra/passes';
 import { withRedaction } from '@ap-town/redact';
 
 export interface Env extends InfraEnv {
   TOWN: string;
+  /** The town's store: estates written at runtime through the town agent's registry (see hydrateTown). */
+  TOWN_DATA?: TownDataKv;
   TOWN_OPS_TOKEN?: string;
   INFRA?: DurableObjectNamespace;
 }
@@ -35,11 +37,7 @@ export const CRON_COST = '30 6 * * *';
 export const RETENTION_MS = 30 * 86_400_000;
 export const COST_RETENTION_MS = 400 * 86_400_000;
 
-export const townOf = (env: Env): TownManifest => {
-  const t = TOWNS[env.TOWN];
-  if (!t) throw new Error(`TOWN "${env.TOWN}" is not a town this build knows (${Object.keys(TOWNS).join(', ')})`);
-  return t;
-};
+export const townOf = (env: Env): TownManifest => currentTown(env);
 
 /** Which sources this deployment can read, by NAME. A credential's presence is a fact; its value never leaves. */
 export function infraSources(env: InfraEnv): { configured: string[]; unconfigured: string[] } {
@@ -145,6 +143,8 @@ async function readRows(env: Env, q: { from: number; to?: number; kind?: string 
 }
 
 const app = new Hono<{ Bindings: Env }>();
+// The town as it is now: the compiled manifest with the town's store laid over it, read at most once a minute.
+app.use('*', async (c, next) => { await hydrateTown(c.env).catch(() => undefined); await next(); });
 
 // Public-ish only in the sense that the binding is the only way in: this says which sources are configured, by name.
 app.get('/health', (c) => c.json({ ok: true, service: 'town-mcp', town: c.env.TOWN, sources: infraSources(c.env), crons: [CRON_STATUS, CRON_HOURLY, CRON_COST], store: !!c.env.INFRA }));
@@ -295,7 +295,7 @@ app.all('*', (c) => c.json({ error: 'not found' }, 404));
 // Every response, thrown error and log line of this Worker passes the one redaction rule (fix-up 5).
 export default withRedaction({
   async scheduled(ev: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runPass(env, ev.cron === CRON_HOURLY ? 'hourly' : ev.cron === CRON_COST ? 'cost' : 'status'));
+    ctx.waitUntil(hydrateTown(env).then(() => runPass(env, ev.cron === CRON_HOURLY ? 'hourly' : ev.cron === CRON_COST ? 'cost' : 'status')));
   },
   fetch: app.fetch,
 });
