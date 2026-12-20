@@ -54,6 +54,21 @@ export function validateTown(raw: unknown): TownValidation {
     else if (c.namesRootedAt === t.town) errors.push('chain.namesRootedAt: a town is not rooted at itself — leave it unset for a root');
     if (c.coin) errors.push('chain.coin: a town whose names are rooted elsewhere sells none — remove the coin or the namesRootedAt');
   }
+  const peerRef = (r: unknown, at: string) => {
+    const x = r as { town?: unknown; chainId?: unknown; host?: unknown } | null;
+    if (!x || typeof x.town !== 'string' || !ID.test(x.town) || !Number.isInteger(x.chainId) || (x.chainId as number) <= 0 || typeof x.host !== 'string' || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(x.host)) errors.push(`${at}: { town, chainId, host } (a host, no scheme)`);
+  };
+  if (c?.namesRoot !== undefined) {
+    peerRef(c.namesRoot, 'chain.namesRoot');
+    if (c.namesRoot?.town !== c.namesRootedAt) errors.push('chain.namesRoot: names the town in chain.namesRootedAt (set both, or neither)');
+  }
+  if (c?.namesTables !== undefined) {
+    if (!Array.isArray(c.namesTables)) errors.push('chain.namesTables: a list');
+    else {
+      if (c.namesRootedAt) errors.push('chain.namesTables: only a root asks other towns\' tables — a town rooted elsewhere has none');
+      c.namesTables.forEach((r, i) => peerRef(r, `chain.namesTables[${i}]`));
+    }
+  }
 
   const estates = Array.isArray(t.estates) ? t.estates : [];
   // A town is stood up before its first estate (runbooks/new-town.md §4 then §7), so a DEMO town may have none yet.
