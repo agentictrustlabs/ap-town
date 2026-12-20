@@ -15,7 +15,11 @@ export type { ChainGatewayOpsSummaryV1 } from './ops';
 // limiter and talks to the node directly. On a free-gas chain that is an invitation to bloat the state,
 // not just a read leak. Unset is allowed: a VNet-private origin needs no second factor, and an estate
 // whose origin is fronted by Cloudflare Access sets the pair and nothing else changes.
-interface Env { TOKENS: KVNamespace; RATE: DurableObjectNamespace; OPS?: DurableObjectNamespace; ORIGIN: string; ESTIMATE_GAS_CAP?: string; ORIGIN_CLIENT_ID?: string; ORIGIN_CLIENT_SECRET?: string; TOWN_OPS_TOKEN?: string; CHAIN_GENERATION?: string; }
+// CHAIN (optional) is a Workers VPC service binding: the chain's RPC on a server reached through a Cloudflare
+// Tunnel, with no hostname published and no port opened. When it is bound, every forward goes through it; ORIGIN
+// is still the URL sent (the service routes by its own host and port, not the URL's) and still scopes the read
+// cache, so name it after the chain, e.g. http://<town>-chain-rpc/. Unbound, ORIGIN is fetched as before.
+interface Env { TOKENS: KVNamespace; RATE: DurableObjectNamespace; OPS?: DurableObjectNamespace; ORIGIN: string; CHAIN?: { fetch: typeof fetch }; ESTIMATE_GAS_CAP?: string; ORIGIN_CLIENT_ID?: string; ORIGIN_CLIENT_SECRET?: string; TOWN_OPS_TOKEN?: string; CHAIN_GENERATION?: string; }
 /** A token row. `estate` and `kind` (spec 436 §6.1) attribute the caller to its context; rows written before 2026-10-10 lack them and read as an unattributed application. */
 interface TokenRecord { app: string; readRps: number; writeRps: number; estate?: string; kind?: 'estate-app' | 'town-service' | 'application' }
 const err = (id: unknown, code: number, message: string, status = 200) =>
@@ -28,7 +32,8 @@ export const originHeaders = (env: Pick<Env, 'ORIGIN_CLIENT_ID' | 'ORIGIN_CLIENT
   if (env.ORIGIN_CLIENT_ID && env.ORIGIN_CLIENT_SECRET) { h['CF-Access-Client-Id'] = env.ORIGIN_CLIENT_ID; h['CF-Access-Client-Secret'] = env.ORIGIN_CLIENT_SECRET; }
   return h;
 };
-const forward = (env: Env, body: unknown) => fetch(env.ORIGIN, { method: 'POST', headers: originHeaders(env), body: JSON.stringify(body) })
+export const upstream = (env: Pick<Env, 'CHAIN'>): typeof fetch => (env.CHAIN ? env.CHAIN.fetch.bind(env.CHAIN) : fetch);
+const forward = (env: Env, body: unknown) => upstream(env)(env.ORIGIN, { method: 'POST', headers: originHeaders(env), body: JSON.stringify(body) })
   .then(u => new Response(u.body, { status: u.status, headers: { 'content-type': 'application/json' } }));
 
 /** The one place samples leave the request path: fire-and-forget into the rollup object; a missing binding records nothing (said on /ops/summary). */
