@@ -42,7 +42,7 @@ export const townOf = (env: Env): TownManifest => currentTown(env);
 /** Which sources this deployment can read, by NAME. A credential's presence is a fact; its value never leaves. */
 export function infraSources(env: InfraEnv): { configured: string[]; unconfigured: string[] } {
   const az = !!(env.AZURE_TENANT_ID && env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET && env.AZURE_SUBSCRIPTION_ID);
-  const rows: Array<[string, boolean]> = [['cloudflare', !!env.CLOUDFLARE_ACCOUNTS], ['vercel', !!env.VERCEL_TOKEN], ['azure', az], ['graphdb', !!env.GRAPHDB_MONITOR_TOKEN]];
+  const rows: Array<[string, boolean]> = [['cloudflare', !!env.CLOUDFLARE_ACCOUNTS], ['vercel', !!env.VERCEL_TOKEN], ['azure', az], ['graphdb', !!env.GRAPHDB_MONITOR_TOKEN], ['digitalocean', !!env.DIGITALOCEAN_TOKEN]];
   return { configured: rows.filter(([, ok]) => ok).map(([n]) => n), unconfigured: rows.filter(([, ok]) => !ok).map(([n]) => n) };
 }
 

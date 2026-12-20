@@ -2,7 +2,7 @@
 // `asOf` and its LAG CLASS (I2); a failed read is `ok:false` + `error`, never zeros (I3); a cost is `derived` (meter ×
 // published price) or `billed`, and the two are never summed without the label (I2). The town reads; nothing here acts.
 export type LagClass = 'live' | '5min' | 'hourly' | 'daily-restated';
-export type InfraPlatform = 'cloudflare' | 'vercel' | 'azure' | 'graphdb' | 'chain-node';
+export type InfraPlatform = 'cloudflare' | 'vercel' | 'azure' | 'graphdb' | 'chain-node' | 'digitalocean';
 export type InfraResourceKind = 'worker' | 'durable-object' | 'd1' | 'kv' | 'queue' | 'workers-ai' | 'pages' | 'deployment' | 'vm' | 'repository' | 'node';
 
 export interface InfraSampleV1 {
@@ -103,6 +103,8 @@ export interface TownAccountsV1 {
   vercel?: { teamId: string; label?: string };
   azure?: { subscriptionId: string; resourceGroups: string[]; label?: string };
   graphdb?: { url: string; label?: string };
+  /** The town's own servers at DigitalOcean (a town AP Studio built runs its chain on one): droplet ids, never a token. */
+  digitalocean?: { droplets: Array<{ id: number; label: string }>; label?: string };
 }
 export interface ResourceOwnershipV1 {
   workers?: string[];

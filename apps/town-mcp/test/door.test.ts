@@ -23,7 +23,7 @@ const tool = async (env: Env, name: string, args: Record<string, unknown> = {}) 
 
 describe('the town MCP door (spec 437 §4 — the only thing that holds a platform credential)', () => {
   it('names which sources are configured and never the value; health needs no token', async () => {
-    expect(infraSources({ GRAPHDB_MONITOR_TOKEN: 'Basic zzz', VERCEL_TOKEN: 'v' })).toEqual({ configured: ['vercel', 'graphdb'], unconfigured: ['cloudflare', 'azure'] });
+    expect(infraSources({ GRAPHDB_MONITOR_TOKEN: 'Basic zzz', VERCEL_TOKEN: 'v' })).toEqual({ configured: ['vercel', 'graphdb'], unconfigured: ['cloudflare', 'azure', 'digitalocean'] });
     const r = await worker.fetch(new Request('https://town-mcp/health'), envOf([], { GRAPHDB_MONITOR_TOKEN: 'Basic zzz' }), {} as ExecutionContext);
     const j = (await r.json()) as { sources: { configured: string[] }; crons: string[] };
     expect(r.status).toBe(200);
@@ -77,7 +77,7 @@ describe('the town MCP door (spec 437 §4 — the only thing that holds a platfo
   it('infra_config is the agent\'s own account of its servers and its security: accounts and resources declared, credentials by NAME, what has been read', async () => {
     const env = envOf([toRow(infra())], { GRAPHDB_MONITOR_TOKEN: 'Basic zzz' });
     const all = await tool(env, 'infra_config');
-    expect((all.credentials as { configured: string[]; notConfigured: string[] })).toMatchObject({ configured: ['graphdb'], notConfigured: ['cloudflare', 'vercel', 'azure'] });
+    expect((all.credentials as { configured: string[]; notConfigured: string[] })).toMatchObject({ configured: ['graphdb'], notConfigured: ['cloudflare', 'vercel', 'azure', 'digitalocean'] });
     expect(JSON.stringify(all)).not.toContain('zzz');
     expect((all.accounts as { cloudflare: unknown[] }).cloudflare).toBeDefined();
     const estate = (all.owners as Array<Record<string, unknown>>).find((o) => o.owner === 'estate:faithnet')!;

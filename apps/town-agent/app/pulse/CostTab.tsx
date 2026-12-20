@@ -24,7 +24,7 @@ const BASIS_WORD: Record<Basis, string> = {
   derived: 'our own meter readings priced by pricing.json',
 };
 const LAG: Record<Basis, 'hourly' | 'daily-restated'> = { billed: 'daily-restated', effective: 'daily-restated', derived: 'hourly' };
-const PLATFORM: Record<string, string> = { cloudflare: 'Cloudflare', vercel: 'Vercel', azure: 'Azure', graphdb: 'GraphDB', 'chain-node': 'Chain node' };
+const PLATFORM: Record<string, string> = { cloudflare: 'Cloudflare', vercel: 'Vercel', azure: 'Azure', graphdb: 'GraphDB', 'chain-node': 'Chain node', digitalocean: 'DigitalOcean' };
 
 const total = (rows: CostRow[]): number => rows.reduce((n, r) => n + r.days.reduce((m, d) => m + d.amountMicroUsd, 0), 0);
 const partial = (rows: CostRow[]): boolean => rows.some((r) => r.days.some((d) => !d.complete));

@@ -25,7 +25,7 @@ export type PerfView = PerfViewV1 & {
 };
 type ChainLatest = { latency?: { upstreamP50Ms?: number; upstreamP95Ms?: number }; totals?: { requests?: number } } | null;
 
-const PLATFORM_LABEL: Record<string, string> = { cloudflare: 'Cloudflare', vercel: 'Vercel', azure: 'Azure', graphdb: 'GraphDB', 'chain-node': 'Chain node' };
+const PLATFORM_LABEL: Record<string, string> = { cloudflare: 'Cloudflare', vercel: 'Vercel', azure: 'Azure', graphdb: 'GraphDB', 'chain-node': 'Chain node', digitalocean: 'DigitalOcean' };
 const accountLabel = (t: TownData, platform: string, account: string): string => {
   const a = t.accounts;
   if (platform === 'cloudflare') return a?.cloudflare?.find((x) => x.id === account)?.label ?? account.slice(0, 8);
