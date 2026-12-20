@@ -308,3 +308,34 @@ describe('cost rows name a machine, and the group answers for the rest (2026-10-
     expect(dropSupersededCostRows(flat)).toEqual(flat);
   });
 });
+
+describe('digitalocean (a town on a server of its own)', () => {
+  const DROPLET = { id: 7, name: 'ap-town-river', status: 'active', created_at: '2026-12-01T10:30:00Z', size: { slug: 's-2vcpu-4gb', price_hourly: 0.03571, price_monthly: 24, vcpus: 2, memory: 4096, disk: 80 } };
+  const fake = (balance: unknown = { month_to_date_usage: '17.42', generated_at: '2026-12-20T00:00:00Z' }) => (async (u: string) => {
+    if (String(u).endsWith('/v2/droplets/7')) return new Response(JSON.stringify({ droplet: DROPLET }));
+    if (String(u).endsWith('/v2/customers/my/balance')) return new Response(JSON.stringify(balance));
+    return new Response('{"message":"not found"}', { status: 404 });
+  }) as typeof fetch;
+  const town = (droplets: Array<{ id: number; label: string }>) => ({ town: 'river', services: [], estates: [], accounts: { digitalocean: { droplets } } }) as unknown as Parameters<typeof collectStatusPass>[0];
+
+  it('a droplet is up when active, and a day costs its hours up to the month shared by day', async () => {
+    const { dropletDayMicroUsd } = await import('../src/infra/digitalocean');
+    expect(dropletDayMicroUsd(DROPLET, '2026-12-01')).toBe(Math.round(14 * 0.03571 * 1e6)); // created 10:30: 14 hours that day
+    expect(dropletDayMicroUsd(DROPLET, '2026-12-02')).toBe(Math.round((24 / 31) * 1e6));   // a whole day: the cap
+    expect(dropletDayMicroUsd(DROPLET, '2026-11-30')).toBe(0);                              // before it existed
+    const p = await collectStatusPass(town([{ id: 7, label: 'chain server' }]), { DIGITALOCEAN_TOKEN: 't' }, fake(), Date.parse('2026-12-20T12:00:00Z'));
+    expect(p.samples).toMatchObject([{ platform: 'digitalocean', resource: 'chain server', kind: 'vm', status: 'up', ok: true, metrics: { vcpus: 2, priceMonthlyUsd: 24 } }]);
+  });
+
+  it('the cost pass gives each day of the window and the month DigitalOcean bills', async () => {
+    const p = await collectCostPass(town([{ id: 7, label: 'chain server' }]), { DIGITALOCEAN_TOKEN: 't' }, fake(), Date.parse('2026-12-20T12:00:00Z'));
+    expect(p.costs.filter((c) => c.platform === 'digitalocean')).toHaveLength(7);
+    expect(p.months).toMatchObject([{ platform: 'digitalocean', month: '2026-12', amountMicroUsd: 17_420_000, toDate: true, ok: true }]);
+  });
+
+  it('with no token it says not configured, never zero', async () => {
+    const p = await collectStatusPass(town([{ id: 7, label: 'chain server' }]), {}, fake(), Date.parse('2026-12-20T12:00:00Z'));
+    expect(p.samples[0]).toMatchObject({ ok: false, error: 'not configured: DIGITALOCEAN_TOKEN unset' });
+    expect(p.unreadable).toContain('digitalocean: DIGITALOCEAN_TOKEN unset');
+  });
+});

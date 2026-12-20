@@ -15,6 +15,8 @@ export function declaredResources(town: TownManifest): { vercelProjects: string[
 /** Who owns a platform resource, from the manifest alone. `null` is the honest answer for one listed nowhere. */
 export function attributeResource(town: TownManifest, platform: InfraPlatform, resource: string, kind?: InfraSampleV1['kind']): AttributedOwner | null {
   const field = platform === 'cloudflare' ? (kind === 'pages' ? 'pagesProjects' : 'workers') : platform === 'vercel' ? 'vercelProjects' : platform === 'azure' ? 'azureResources' : null;
+  // A droplet is the town's own server (its chain): the town's, whole.
+  if (platform === 'digitalocean') return { kind: 'town', id: town.town };
   if (platform === 'graphdb' || platform === 'chain-node') { const svc = town.services.find((s: TownService) => (platform === 'graphdb' ? s.id === 'graphdb' || s.id === 'discovery-mcp' : s.id === 'rpc')); return svc ? { kind: 'service', id: svc.id } : { kind: 'town', id: town.town }; }
   if (!field) return null;
   const matches = (xs: string[] | undefined): boolean => !!xs?.some((x) => x === resource || (platform === 'azure' && resource === x.split('/').pop()));

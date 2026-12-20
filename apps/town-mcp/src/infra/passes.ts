@@ -10,6 +10,7 @@ import { type CloudflareAccountCfg, collectCloudflareHourly, collectCloudflareSt
 import { collectVercelCharges, collectVercelDeployments } from './vercel';
 import { azureAccessToken, collectAzureCost, collectAzureHealth, collectAzureMonths, collectAzureVmMetrics } from './azure';
 import { collectGraphdbHealth, collectGraphdbRepositories } from './graphdb';
+import { collectDigitalOceanCost, collectDropletStatus } from './digitalocean';
 import pricingJson from './pricing.json';
 
 export const PRICING: PricingV1 = pricingJson as PricingV1;
@@ -24,6 +25,8 @@ export interface InfraEnv {
   AZURE_SUBSCRIPTION_ID?: string;
   /** The full Authorization header value for GraphDB's monitor endpoints (`Basic …` or `GDB …`). */
   GRAPHDB_MONITOR_TOKEN?: string;
+  /** A read-only DigitalOcean token (droplet:read, billing:read) for the town's own servers. */
+  DIGITALOCEAN_TOKEN?: string;
 }
 
 export interface InfraPass { samples: InfraSampleV1[]; costs: CostSampleV1[]; unreadable: string[]; months?: CostMonthV1[] }
@@ -49,6 +52,11 @@ export async function collectStatusPass(town: TownManifest, env: InfraEnv, fetch
     else { const t = await azureAccessToken(cfg, fetchImpl); if (!t.ok) { out.unreadable.push(`azure: ${t.error}`); out.samples.push(...declared.azureResources.map((rid) => ({ type: 'ap.infra-sample.v1' as const, platform: 'azure' as const, account: cfg.subscriptionId, resource: rid.split('/').pop() ?? rid, kind: (/virtualMachines/i.test(rid) ? 'vm' : 'node') as 'vm' | 'node', at, asOf: at, lagClass: 'live' as const, status: 'unknown' as const, metrics: {}, ok: false, error: t.error }))); } else out.samples.push(...await collectAzureHealth(cfg, t.token, declared.azureResources, fetchImpl, at)); }
   }
   if (town.accounts?.graphdb) out.samples.push(await collectGraphdbHealth({ url: town.accounts.graphdb.url, ...(env.GRAPHDB_MONITOR_TOKEN ? { authorization: env.GRAPHDB_MONITOR_TOKEN } : {}) }, fetchImpl, at));
+  const dos = town.accounts?.digitalocean?.droplets ?? [];
+  if (dos.length) {
+    if (env.DIGITALOCEAN_TOKEN) out.samples.push(...await collectDropletStatus({ token: env.DIGITALOCEAN_TOKEN }, dos, fetchImpl, at));
+    else { out.unreadable.push('digitalocean: DIGITALOCEAN_TOKEN unset'); out.samples.push(...dos.map((d) => ({ type: 'ap.infra-sample.v1' as const, platform: 'digitalocean' as const, account: 'digitalocean', resource: d.label, kind: 'vm' as const, at, asOf: at, lagClass: 'live' as const, status: 'unknown' as const, metrics: {}, ok: false, error: 'not configured: DIGITALOCEAN_TOKEN unset' }))); }
+  }
   return out;
 }
 
@@ -84,6 +92,11 @@ export async function collectCostPass(town: TownManifest, env: InfraEnv, fetchIm
       // month-to-date that silently omits today disagrees with the provider's own console by a day's spend and
       // sends whoever compares them looking for a bug (2026-10-13: $311.21 here against Azure's $323.85).
       out.months = await collectAzureMonths(cfg, t.token, { from: monthsBack(nowMs, 12), to: dayOf(at) }, fetchImpl, at); for (const m of out.months.filter((x) => !x.ok)) out.unreadable.push(`azure months: ${m.error}`); } else { out.unreadable.push(`azure: ${t.error}`); out.costs.push({ type: 'ap.cost-sample.v1', platform: 'azure', account: cfg.subscriptionId, day: yesterday, resource: '*', amountMicroUsd: 0, basis: 'billed', asOf: at, complete: false, ok: false, error: t.error }); } } }
+  const dos = town.accounts?.digitalocean?.droplets ?? [];
+  if (dos.length) {
+    if (env.DIGITALOCEAN_TOKEN) { const c = await collectDigitalOceanCost({ token: env.DIGITALOCEAN_TOKEN }, dos, roll.days, fetchImpl, at); out.costs.push(...c.costs); out.months = [...(out.months ?? []), ...c.months]; for (const m of c.months.filter((x) => !x.ok)) out.unreadable.push(`digitalocean month: ${m.error}`); }
+    else { out.unreadable.push('digitalocean: DIGITALOCEAN_TOKEN unset'); out.costs.push({ type: 'ap.cost-sample.v1', platform: 'digitalocean', account: 'digitalocean', day: yesterday, resource: '*', amountMicroUsd: 0, basis: 'derived', asOf: at, complete: false, ok: false, error: 'not configured: DIGITALOCEAN_TOKEN unset' }); }
+  }
   if (town.accounts?.cloudflare?.length) {
     const a = parseAccounts(env);
     if (!a.ok) { out.unreadable.push(`cloudflare: ${a.error}`); for (const acct of town.accounts.cloudflare) out.costs.push({ type: 'ap.cost-sample.v1', platform: 'cloudflare', account: acct.id, day: yesterday, resource: '*', amountMicroUsd: 0, basis: 'derived', asOf: at, complete: false, ok: false, error: `not configured: ${a.error}` }); }
