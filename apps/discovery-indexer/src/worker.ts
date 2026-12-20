@@ -49,6 +49,9 @@ interface Env {
   DISCOVERY_REGISTRY_ID?: string;
   /** Cursor store for the event watcher (last block scanned). */
   INDEXER_STATE?: KV;
+  /** The town's chain gateway as a SERVICE BINDING (same account: its hostname cannot be fetched). Absent, RPC_URL is
+   *  fetched over the network as before. */
+  CHAIN?: { fetch(req: Request): Promise<Response> };
   /** Max blocks to scan per cron tick (catch-up bound). */
   WATCH_MAX_BLOCKS?: string;
   /** Bounded Attested-log sweep for the targeted /project path (G1). 0 disables the sweep. */
@@ -203,6 +206,7 @@ function cfg(env: Env): IndexerConfig {
     // town's envs — the chain gateway URL with this Worker's own app token (spec 429 §5).
     rpcUrl: required(env.RPC_URL, 'RPC_URL'),
     logsRpcUrl: required(env.LOGS_RPC_URL, 'LOGS_RPC_URL'),
+    ...(env.CHAIN ? { fetchFn: (url: string, init?: RequestInit) => env.CHAIN!.fetch(new Request(url, init)) } : {}),
     chainId: Number(env.CHAIN_ID ?? 84532),
     // Defaults track packages/contracts/deployments-base-sepolia.json. They were left on a PREVIOUS
     // deployment; the wrangler vars overrode most of them, but NAME_RESOLVER had no var at all, so the

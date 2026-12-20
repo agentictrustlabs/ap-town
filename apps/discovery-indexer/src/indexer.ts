@@ -27,6 +27,10 @@ export interface IndexerConfig {
   /** RPC for `eth_getLogs` scans (attestations, custody, watcher). Public Base allows a 2000-block range
    *  vs Alchemy free-tier's 10 — so log scans get their own RPC + ~2000-block windows. Defaults to rpcUrl. */
   logsRpcUrl: string;
+  /** How a request to the RPC leaves. Unset: the network. A Worker on the same Cloudflare account as the town's chain
+   *  gateway cannot fetch the gateway's hostname (CF-1042), so a town deployed on one account passes the gateway's
+   *  service binding here; the URL, token included, is unchanged. */
+  fetchFn?: (url: string, init?: RequestInit) => Promise<Response>;
   chainId: number;
   nameRegistry: Address;
   resolver: Address;
@@ -89,8 +93,9 @@ export class DiscoveryIndexer {
   /** Dedicated client for eth_getLogs (bigger range cap than the reads RPC). */
   private logsClient: PublicClient;
   constructor(private cfg: IndexerConfig, private store: AboxStore) {
-    this.client = createPublicClient({ transport: http(cfg.rpcUrl) });
-    this.logsClient = createPublicClient({ transport: http(cfg.logsRpcUrl || cfg.rpcUrl) });
+    const road = cfg.fetchFn ? { fetchFn: cfg.fetchFn as never } : {};
+    this.client = createPublicClient({ transport: http(cfg.rpcUrl, road) });
+    this.logsClient = createPublicClient({ transport: http(cfg.logsRpcUrl || cfg.rpcUrl, road) });
   }
 
   /** One bounded, chunked Attested-log sweep → subject(lowercased) → attestations (+ validity, schemaId,
