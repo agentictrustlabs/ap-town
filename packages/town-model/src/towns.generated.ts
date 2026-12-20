@@ -384,6 +384,7 @@ export const TOWNS: Readonly<Record<string, TownManifest>> = {
       },
       {
         "id": "front-range-churches",
+        "status": "stopped",
         "repo": "agentictrustlabs/ap-home",
         "home": "https://front-range-churches-home.vercel.app",
         "edge": "https://front-range-churches-edge.richardpedersen3.workers.dev",
