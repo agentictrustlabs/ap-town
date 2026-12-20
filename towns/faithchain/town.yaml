@@ -218,6 +218,7 @@ estates:
   # On the town's accounts, on default hosts: no zone of its own, so its agents are reached through its edge by
   # name, and the town reaches its edge and runtime through the lanes below.
   - id: front-range-churches
+    status: stopped
     repo: agentictrustlabs/ap-home
     home: https://front-range-churches-home.vercel.app
     edge: https://front-range-churches-edge.richardpedersen3.workers.dev
