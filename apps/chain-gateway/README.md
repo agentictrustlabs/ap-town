@@ -47,6 +47,14 @@ wrangler kv key delete --binding TOKENS --env <env> "$KEY"            # revoke
   leave them unset for a VNet-private origin. TOKENS says who may use the chain; this pair says the
   request really came from the gateway.
 
+## A chain reached through Workers VPC
+
+A town whose chain runs on its own server (AP Studio's `town addresses`) publishes no hostname for the chain: a
+Cloudflare Tunnel runs on the server and a Workers VPC service names the RPC through it. Bind that service as
+`CHAIN` (`"vpc_services": [{ "binding": "CHAIN", "service_id": "<id>" }]`, wrangler 4) and set `ORIGIN` to
+`http://<town>-chain-rpc/`: every forward then goes through the binding, and ORIGIN, which the binding ignores for
+routing, still keeps the read cache to this chain. No `ORIGIN_CLIENT_*` pair is needed: nothing else can reach it.
+
 ## Environments and deploy
 
 Each private chain is one `[env.<name>]` in `wrangler.toml` carrying its Worker name, custom domain,
