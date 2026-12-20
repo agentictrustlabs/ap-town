@@ -56,7 +56,9 @@ export function validateTown(raw: unknown): TownValidation {
   }
 
   const estates = Array.isArray(t.estates) ? t.estates : [];
-  if (estates.length === 0) errors.push('estates: a town has at least one estate');
+  // A town is stood up before its first estate (runbooks/new-town.md §4 then §7), so a DEMO town may have none yet.
+  // A live one may not: a town with nobody to serve is not live.
+  if (estates.length === 0 && t.status !== 'demo') errors.push('estates: a live town has at least one estate (a town still being stood up is status: demo)');
   const estateIds = new Set<string>();
   const laneOwner = new Map<string, string>();
   const gateOwner = new Map<string, string>();

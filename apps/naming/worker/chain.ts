@@ -38,8 +38,28 @@ const profileResolverAbi = [
   { type: 'function', name: 'isRegistered', stateMutability: 'view', inputs: [{ name: 'agent', type: 'address' }], outputs: [{ type: 'bool' }] },
 ] as const;
 
+/**
+ * The town's contract addresses: the published deployment, with the manifest's overlay over it.
+ *
+ * A town whose chain the published package does not carry (one a person runs for themselves, built by AP Studio)
+ * brings its WHOLE deployment record in `deploymentOverlay`, and then nothing is read from the package: the package's
+ * tables are other chains' generations, and mixing one of their addresses into this town would point a read at a
+ * contract that is not on this chain. Such a record must name its own generation and match the manifest's.
+ */
+export function deploymentOf(town: TownManifest): Record<string, unknown> {
+  const overlay = (town.chain.deploymentOverlay ?? {}) as Record<string, unknown>;
+  let published: object | null = null;
+  try { published = getDeployments(town.chain.deployment as Parameters<typeof getDeployments>[0]) as object; } catch { published = null; }
+  if (published) return { ...published, ...overlay };
+  if (!overlay.agentNameRegistry) throw new Error(`no deployment "${town.chain.deployment}" in @agenticprimitives/contracts, and the manifest does not carry one`);
+  if (String(overlay.contractsGeneration) !== String(town.chain.generation)) {
+    throw new Error(`the manifest's deployment is generation ${String(overlay.contractsGeneration)}, but the town says ${town.chain.generation}`);
+  }
+  return overlay;
+}
+
 export function chainFor(town: TownManifest, rpcUrl: string, fetchFn?: (url: string, init: RequestInit) => Promise<Response>): Chain {
-  const d = { ...(getDeployments(town.chain.deployment as Parameters<typeof getDeployments>[0]) as object), ...(town.chain.deploymentOverlay ?? {}) } as unknown as {
+  const d = deploymentOf(town) as unknown as {
     agentNameRegistry: Address; agentNameUniversalResolver: Address; agentProfileResolver: Address;
     permissionlessSubregistries?: Record<string, Address>; permissionlessSubregistry?: Address; permissionlessSubregistryDemoAgent?: Address;
     pricedSubregistries?: Record<string, Address>; namingFeeTreasury?: Address; namingCoin?: { address: Address; symbol: string; decimals: number };
