@@ -38,6 +38,10 @@ describe('town manifest', () => {
     });
   });
 
+  it('a demo town may be stood up before its first estate; a live one may not', () => {
+    expect(validateTown({ ...base(), status: 'demo', estates: [] }).errors).toEqual([]);
+    expect(validateTown({ ...base(), status: 'live', estates: [] }).errors.some((e) => e.includes('a live town has at least one estate'))).toBe(true);
+  });
   it('an estate may be marked stopped, and nothing else: it stays an estate of the town', () => {
     const t = base();
     (t.estates[0] as any).status = 'stopped';
