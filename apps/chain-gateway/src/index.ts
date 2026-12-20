@@ -3,6 +3,7 @@
 // Spec 436 §6 — every request is also ONE SAMPLE into the ops rollup (`ChainOpsDO`): who (the token's app, its estate
 // and kind), what (the method), how it went, how long the upstream took — served at `GET /ops/summary` for the Pulse.
 import { isAllowed, isWrite, CACHE_TTL_S, injectEstimateGasCap, type Rpc } from './config';
+import { publicRefusal, publicTargets } from './public';
 import type { Sample } from './ops';
 import { withRedaction } from '@ap-town/redact';
 export { RateLimiter } from './ratelimit';
@@ -19,7 +20,9 @@ export type { ChainGatewayOpsSummaryV1 } from './ops';
 // Tunnel, with no hostname published and no port opened. When it is bound, every forward goes through it; ORIGIN
 // is still the URL sent (the service routes by its own host and port, not the URL's) and still scopes the read
 // cache, so name it after the chain, e.g. http://<town>-chain-rpc/. Unbound, ORIGIN is fetched as before.
-interface Env { TOKENS: KVNamespace; RATE: DurableObjectNamespace; OPS?: DurableObjectNamespace; ORIGIN: string; CHAIN?: { fetch: typeof fetch }; ESTIMATE_GAS_CAP?: string; ORIGIN_CLIENT_ID?: string; ORIGIN_CLIENT_SECRET?: string; TOWN_OPS_TOKEN?: string; CHAIN_GENERATION?: string; }
+interface Env { TOKENS: KVNamespace; RATE: DurableObjectNamespace; OPS?: DurableObjectNamespace; ORIGIN: string; CHAIN?: { fetch: typeof fetch }; ESTIMATE_GAS_CAP?: string; ORIGIN_CLIENT_ID?: string; ORIGIN_CLIENT_SECRET?: string; TOWN_OPS_TOKEN?: string; CHAIN_GENERATION?: string;
+  /** Contracts anyone may send transactions to without a token (comma-separated). Unset: token-only. */
+  PUBLIC_TO?: string; PUBLIC_READ_RPS?: string; PUBLIC_WRITE_RPS?: string; }
 /** A token row. `estate` and `kind` (spec 436 §6.1) attribute the caller to its context; rows written before 2026-10-10 lack them and read as an unattributed application. */
 interface TokenRecord { app: string; readRps: number; writeRps: number; estate?: string; kind?: 'estate-app' | 'town-service' | 'application' }
 const err = (id: unknown, code: number, message: string, status = 200) =>
@@ -104,14 +107,19 @@ export default withRedaction({
       // writeRps 0, so it can only read.
       const bearer = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim()
         || url.searchParams.get('k') || '';
-      if (!bearer) { record(env, ctx, [sampleOf(null, null, { outcome: 'denied', denied: 'badToken' })]); return err(null, -32001, 'missing app token', 401); }
-      rec = await env.TOKENS.get(`t:${await sha256(bearer)}`, 'json') as TokenRecord | null;
+      const targets = publicTargets(env.PUBLIC_TO);
+      if (!bearer && !targets.size) { record(env, ctx, [sampleOf(null, null, { outcome: 'denied', denied: 'badToken' })]); return err(null, -32001, 'missing app token', 401); }
+      // No token, on a gateway open to the public: a small budget per caller address, and writes to PUBLIC_TO only.
+      rec = !bearer
+        ? { app: `public:${req.headers.get('cf-connecting-ip') ?? 'unknown'}`, readRps: Number(env.PUBLIC_READ_RPS ?? 5), writeRps: Number(env.PUBLIC_WRITE_RPS ?? 0.2) } as TokenRecord
+        : await env.TOKENS.get(`t:${await sha256(bearer)}`, 'json') as TokenRecord | null;
       if (!rec) { record(env, ctx, [sampleOf(null, null, { outcome: 'denied', denied: 'badToken' })]); return err(null, -32001, 'unknown or revoked app token', 401); }
       let body: Rpc | Rpc[]; try { body = await req.json(); } catch { record(env, ctx, [sampleOf(rec, null, { outcome: 'denied', denied: 'batchShape' })]); return err(null, -32700, 'parse error'); }
       calls = Array.isArray(body) ? body : [body];
       const gasCapInjected = injectEstimateGasCap(calls, env.ESTIMATE_GAS_CAP);
       if (calls.length === 0 || calls.length > 50) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'batchShape' })]); return err(null, -32600, 'empty or oversized batch'); }
       for (const c of calls) if (typeof c?.method !== 'string' || !isAllowed(c.method)) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(c?.id ?? null, -32601, `method not permitted: ${c?.method}`, 403); }
+      if (!bearer) { const why = publicRefusal(calls, targets); if (why) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(calls[0]?.id ?? null, -32601, why, 403); } }
       const reads = calls.filter(c => !isWrite(c.method)).length, writes = calls.length - reads;
       const rl = env.RATE.get(env.RATE.idFromName(rec.app));
       const ok = await rl.fetch('https://rl/take', { method: 'POST', body: JSON.stringify({ reads, writes, readRps: rec.readRps, writeRps: rec.writeRps }) }).then(r => r.json() as Promise<{ ok: boolean; denied?: string; retryAfter?: number }>);
