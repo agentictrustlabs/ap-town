@@ -16,6 +16,17 @@ const base = () => ({
 });
 
 describe('town manifest', () => {
+  it('a town made as data names its root\'s naming service beside namesRootedAt, and a root may name tables to ask (spec 440 §C1)', () => {
+    const peer = { town: 'ap-commons', chainId: 3431798, host: 'commons-names.agenticprimitives.foundation' };
+    const rooted = { ...base(), chain: { ...base().chain, namesRootedAt: 'ap-commons', namesRoot: peer } };
+    expect(validateTown(rooted).errors).toEqual([]);
+    expect(validateTown({ ...rooted, chain: { ...rooted.chain, namesRoot: { ...peer, town: 'other' } } }).errors.some((e) => e.includes('chain.namesRoot: names the town'))).toBe(true);
+    expect(validateTown({ ...rooted, chain: { ...rooted.chain, namesRoot: { ...peer, host: 'https://x.example' } } }).errors.some((e) => e.includes('a host, no scheme'))).toBe(true);
+    const root = { ...base(), chain: { ...base().chain, namesTables: [{ town: 'front-range-town', chainId: 3432062, host: 'n.example.dev' }] } };
+    expect(validateTown(root).errors).toEqual([]);
+    expect(validateTown({ ...root, chain: { ...root.chain, namesRootedAt: 'ap-commons', namesRoot: peer } }).errors.some((e) => e.includes('only a root asks'))).toBe(true);
+  });
+
   it('the faithchain manifest is valid', () => {
     const { town, errors } = parseTown(faithchain);
     expect(errors).toEqual([]);

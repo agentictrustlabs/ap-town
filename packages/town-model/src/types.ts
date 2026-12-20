@@ -28,6 +28,16 @@ export interface TownChain {
    */
   namesRootedAt?: string;
   /**
+   * The ROOT town's naming service, for a root this build does not compile (a town made as data — AP Studio — whose
+   * manifest lives only in its store). Beside `namesRootedAt`, and naming the same town. Compiled towns need not say it.
+   */
+  namesRoot?: NamingPeerRef;
+  /**
+   * On a ROOT: the other towns whose local tables it asks for `claimedElsewhere` (spec 430 §3.2a), when this build does
+   * not compile them. Read-only knowledge — it grants nothing.
+   */
+  namesTables?: NamingPeerRef[];
+  /**
    * Addresses recorded on the chain AHEAD of the pinned `@agenticprimitives/contracts` release that will carry them —
    * the same keys as the deployment document (`pricedSubregistries`, `namingFeeTreasury`, …). Merged over the
    * package's document; removed from here once the pin catches up. A bridge, never a second source of truth.
@@ -270,3 +280,11 @@ export interface ServiceSignals {
 
 export const AUTHORIZATION_IS_NOT_A_TOWN_SIGNAL =
   'Whether you may use this service is decided by your own delegation, checked by the service against the chain. The town lists; it does not grant.';
+
+/** Another town's naming service, by its public host (spec 430 §4) — enough to ask it, nothing more. */
+export interface NamingPeerRef {
+  town: string;
+  chainId: number;
+  /** The naming service's public host (no scheme). */
+  host: string;
+}
