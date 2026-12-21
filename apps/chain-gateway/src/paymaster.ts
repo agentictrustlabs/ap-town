@@ -22,7 +22,9 @@ export const isPaymasterMethod = (m: unknown): boolean => typeof m === 'string' 
 export const DEFAULT_PM_VERIFICATION_GAS = 50_000n; // what @agenticprimitives/agent-account uses when unset
 export const MAX_PM_VERIFICATION_GAS = 300_000n;
 export const MAX_PM_POST_OP_GAS = 50_000n; // SmartAgentPaymaster._postOp is a no-op
-export const VALIDITY_S = 600; // a signature is good for ten minutes
+export const VALIDITY_S = 600; // a signature is good for ten minutes, unless the caller asks otherwise
+export const MIN_VALIDITY_S = 60; // what a caller may ask for in the ERC-7677 context: `{ validitySeconds }`
+export const MAX_VALIDITY_S = 3600; // an hour: an operation a person signs in a browser can wait that long, no longer
 
 export interface PaymasterEnv {
   PAYMASTER?: string;
@@ -66,6 +68,22 @@ const bytes = (v: unknown, what: string): Hex => {
   if (typeof v !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(v)) throw new RefusedError(`${what} must be hex bytes`);
   return v as Hex;
 };
+/**
+ * How long the signature is good for: `VALIDITY_S`, or what the ERC-7677 `context` asks for as `{ validitySeconds }`
+ * (a whole number of seconds, MIN_VALIDITY_S..MAX_VALIDITY_S). An operation a person signs in the browser can sit longer
+ * than ten minutes before it is sent; past `validUntil` the EntryPoint refuses it (AA32). Other context keys are
+ * ignored. Pure.
+ */
+export function validityOf(context: unknown): number {
+  if (context == null) return VALIDITY_S;
+  if (typeof context !== 'object' || Array.isArray(context)) throw new RefusedError('context must be an object');
+  const v = (context as { validitySeconds?: unknown }).validitySeconds;
+  if (v === undefined || v === null) return VALIDITY_S;
+  if (typeof v !== 'number' || !Number.isInteger(v)) throw new RefusedError('context.validitySeconds must be a whole number of seconds');
+  if (v < MIN_VALIDITY_S || v > MAX_VALIDITY_S) throw new RefusedError(`context.validitySeconds must be between ${MIN_VALIDITY_S} and ${MAX_VALIDITY_S} (asked: ${v})`);
+  return v;
+}
+
 const u128 = (hi: bigint, lo: bigint): Hex => pad(toHex((hi << 128n) | lo), { size: 32 });
 export class RefusedError extends Error {}
 
@@ -106,7 +124,7 @@ const STUB_SIGNATURE = ('0x' + 'ff'.repeat(32) + '7f'.repeat(32) + '1c') as Hex;
  */
 export async function answerPaymaster(method: string, params: unknown, cfg: PaymasterConfig, signer: PaymasterSigner, now: number): Promise<Record<string, unknown>> {
   if (!Array.isArray(params) || params.length < 3) throw new RefusedError('params: [userOp, entryPoint, chainId, context?]');
-  const [op, entryPoint, chainId] = params as [UserOpV07, unknown, unknown];
+  const [op, entryPoint, chainId, context] = params as [UserOpV07, unknown, unknown, unknown];
   if (typeof entryPoint !== 'string' || entryPoint.toLowerCase() !== cfg.entryPoint.toLowerCase()) throw new RefusedError(`this town sponsors through EntryPoint ${cfg.entryPoint} only`);
   const chain = typeof chainId === 'string' && /^0x[0-9a-fA-F]+$/.test(chainId) ? Number(BigInt(chainId)) : Number(chainId);
   if (chain !== cfg.chainId) throw new RefusedError(`this town sponsors on chain ${cfg.chainId} only`);
@@ -115,7 +133,7 @@ export async function answerPaymaster(method: string, params: unknown, cfg: Paym
   const pmPostOpGas = op.paymasterPostOpGasLimit ? qty(op.paymasterPostOpGasLimit, 'userOp.paymasterPostOpGasLimit') : 0n;
   if (pmVerificationGas > MAX_PM_VERIFICATION_GAS) throw new RefusedError(`paymasterVerificationGasLimit above ${MAX_PM_VERIFICATION_GAS}`);
   if (pmPostOpGas > MAX_PM_POST_OP_GAS) throw new RefusedError(`paymasterPostOpGasLimit above ${MAX_PM_POST_OP_GAS}`);
-  const validUntil = now + VALIDITY_S;
+  const validUntil = now + validityOf(context);
   const validAfter = 0;
   // Always computed, stub or not: a malformed operation is refused before anything is signed or estimated.
   const hash = paymasterHash({ op, pmVerificationGas, pmPostOpGas, chainId: cfg.chainId, paymaster: cfg.paymaster, entryPoint: cfg.entryPoint, validUntil, validAfter });
