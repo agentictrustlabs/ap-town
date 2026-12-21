@@ -55,6 +55,30 @@ Cloudflare Tunnel runs on the server and a Workers VPC service names the RPC thr
 `http://<town>-chain-rpc/`: every forward then goes through the binding, and ORIGIN, which the binding ignores for
 routing, still keeps the read cache to this chain. No `ORIGIN_CLIENT_*` pair is needed: nothing else can reach it.
 
+## The town's paymaster signer (ERC-7677)
+
+A town's `SmartAgentPaymaster` sponsors an operation only when `paymasterAndData` carries a signature from its
+`verifyingSigner` (dev mode off). That key is the town's own: a secp256k1 SIGNING key in the town's tenant of the shared
+key custody (AKCS), purpose `town-paymaster-signer`. The gateway is the one service that signs with it, as the AKCS
+caller `<town>-paymaster` (signing purpose `PERSONAL_SIGN_DIGEST` only). No raw key exists anywhere.
+
+- Methods: `pm_getPaymasterStubData` and `pm_getPaymasterData` (ERC-7677, EntryPoint v0.7 fields:
+  `[userOp, entryPoint, chainId, context]`). One call per request, never in a batch, never without a token.
+- Who is sponsored: a token that may send transactions (`writeRps > 0`, an estate runtime's), counted as one write.
+- What is signed: the gateway computes `SmartAgentPaymaster.getHash` itself (generation 5: the paymaster gas limits
+  are in the preimage) and signs its EIP-191 wrap. It never signs a hash it is handed. A signature is good for ten
+  minutes; `paymasterVerificationGasLimit` at most 300000 (default 50000), `paymasterPostOpGasLimit` at most 50000.
+- Answer: `{ paymaster, paymasterData, paymasterVerificationGasLimit, paymasterPostOpGasLimit }`, where
+  `paymasterData` is `validUntil(6) ‖ validAfter(6) ‖ signature(65)`. A stub carries a dummy signature and
+  `isFinal: false`.
+- Settings (vars): `PAYMASTER`, `ENTRY_POINT`, `CHAIN_ID`, `AKCS_BASE_URL`, `AKCS_TENANT_ID`,
+  `AKCS_PAYMASTER_KEY_ID`, and optionally `PAYMASTER_VERIFYING_SIGNER` (then the key must be that address, or
+  nothing is signed). Secret: `AKCS_TOKEN`, the `<town>-paymaster` caller's token. Any unset: the methods answer
+  "no paymaster signer on this gateway" and nothing else changes.
+
+AP Studio's `ap-studio town operational-keys --run` makes the key, binds the caller, sets these and the chain's
+`verifyingSigner` for a town it built.
+
 ## Environments and deploy
 
 Each private chain is one `[env.<name>]` in `wrangler.toml` carrying its Worker name, custom domain,
