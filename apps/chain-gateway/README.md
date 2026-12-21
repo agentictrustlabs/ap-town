@@ -67,7 +67,8 @@ caller `<town>-paymaster` (signing purpose `PERSONAL_SIGN_DIGEST` only). No raw 
 - Who is sponsored: a token that may send transactions (`writeRps > 0`, an estate runtime's), counted as one write.
 - What is signed: the gateway computes `SmartAgentPaymaster.getHash` itself (generation 5: the paymaster gas limits
   are in the preimage) and signs its EIP-191 wrap. It never signs a hash it is handed. A signature is good for ten
-  minutes; `paymasterVerificationGasLimit` at most 300000 (default 50000), `paymasterPostOpGasLimit` at most 50000.
+  minutes, or for what the caller asks in the context, `{ validitySeconds }` (60 to 3600: an operation a person signs
+  in the browser can wait up to an hour; anything else is refused); `paymasterVerificationGasLimit` at most 300000 (default 50000), `paymasterPostOpGasLimit` at most 50000.
 - Answer: `{ paymaster, paymasterData, paymasterVerificationGasLimit, paymasterPostOpGasLimit }`, where
   `paymasterData` is `validUntil(6) ‖ validAfter(6) ‖ signature(65)`. A stub carries a dummy signature and
   `isFinal: false`.
