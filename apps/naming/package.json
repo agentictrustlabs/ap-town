@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@ap-town/redact": "workspace:*",
-    "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
+    "@agenticprimitives/agent-naming": "1.0.0-alpha.51",
     "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@ap-town/town-model": "workspace:*",
     "@ap-town/town-scene": "workspace:*",

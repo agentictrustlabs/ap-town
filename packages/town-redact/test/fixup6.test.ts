@@ -153,7 +153,7 @@ describe('B1: a repeated CHAIN_APP_TOKEN_CHARTER in .env.ops.local (fix-up 6)', 
     dir = mkdtempSync(join(tmpdir(), 'ap-redact6-'));
     writeFileSync(join(dir, '.env.ops.local'), `CHAIN_APP_TOKEN_CHARTER=${FIRST}\nOTHER=1\nCHAIN_APP_TOKEN_CHARTER='${SECOND}'\n`);
     mkdirSync(join(dir, 'apps/town-agent'), { recursive: true });
-    writeFileSync(join(dir, 'apps/town-agent/wrangler.toml'), `CONTEXT_AGENTS = "{\\"town\\":\\"town.svc\\"}"\n`);
+    writeFileSync(join(dir, 'apps/town-agent/wrangler.toml'), `CONTEXT_AGENTS = "{\\"town\\":\\"faith-town.workspace\\"}"\n`);
     writeFileSync(join(dir, 'persona.json'), JSON.stringify({ eoaPrivateKey: '0x' + '7c'.repeat(32) }));
     writeFileSync(join(dir, 'no-network.mjs'), `
 globalThis.fetch = async (input, init) => {

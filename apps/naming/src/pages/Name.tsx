@@ -11,6 +11,33 @@ import { Addr, AtYourHome, Banners, Chip, Copy, Glyph, IdentityBlock, Loading, S
 
 const date = (t: number | null): string => (t ? new Date(t * 1000).toISOString().slice(0, 10) : '—');
 
+/** The names above a subname, root first: each a link to its own page (spec 459 §4.7 N8). Nothing at the root level. */
+function Lineage({ v }: { v: NameView }): ReactNode {
+  if (!v.lineage.length || !v.tld) return null;
+  return (
+    <nav className="lineage" aria-label={`The names above ${v.name}`}>
+      <span className="quiet">under </span>
+      <Link href={rootHref(v.tld)}>.{v.tld}</Link>
+      {v.lineage.map((a) => <span key={a.onChainName}> › <Link href={nameHref(a.name)}>{a.name}</Link>{a.exists ? null : <span className="quiet"> (not registered)</span>}</span>)}
+    </nav>
+  );
+}
+
+/** How a name is issued, and by whom — for a subname, the owner of its parent (free, from their Home; no claim page). */
+function Issued({ v }: { v: NameView }): ReactNode {
+  const i = v.issuance;
+  if (!i) return null;
+  const parentHref = v.lineage.length ? nameHref(v.lineage[v.lineage.length - 1]!.name) : v.tld ? rootHref(v.tld) : null;
+  if (i.how === 'parent-owner' || i.how === 'subregistry') {
+    return (
+      <p className="issued">
+        <strong>Issued by the owner of {parentHref ? <Link href={parentHref}>{i.parent}</Link> : i.parent}</strong>{i.by ? <> · {i.how === 'subregistry' ? 'through the contract ' : ''}<Addr address={i.by} /></> : null}. {i.sentence}
+      </p>
+    );
+  }
+  return <p className="issued quiet">{i.sentence}</p>;
+}
+
 function Invalid({ v }: { v: NameView }): ReactNode {
   return (
     <section>
@@ -33,6 +60,7 @@ function Free({ v }: { v: NameView }): ReactNode {
         <Glyph kind={v.kind} lit={false} size={72} />
         <div>
           <h1>{v.name} <Chip kind={v.status} /></h1>
+          <Lineage v={v} />
           <p className="lede">{elsewhere ? `Nobody holds this name on the root — but a Home on ${elsewhere.town} (eip155:${elsewhere.chainId}) claimed it in that chain’s table.` : v.status === 'available' ? `Nobody holds this name${v.rootedAt ? ` on the root (${v.rootedAt.town})` : ''}.${v.names ? ` It would name ${v.names}.` : ''}` : v.status === 'expired' ? 'This name has expired and no longer resolves.' : 'This name cannot be claimed here.'}</p>
         </div>
       </section>
@@ -41,17 +69,18 @@ function Free({ v }: { v: NameView }): ReactNode {
         <section className="price">
           <div className="price-tag"><span className="price-n">{v.price.coins}</span> <span className="price-coin">{v.price.coin}</span></div>
           <div>
-            <p><strong>What it costs.</strong> Paid from the buyer’s treasury in the same signed operation that registers the name. Shorter names cost more; nothing costs 50. Once, never again: no rent, no resale.</p>
+            <p><strong>What it costs: {v.price.coins} {v.price.coin}.</strong> Paid from the buyer’s treasury in the same signed operation that registers the name{v.price.estateMayPay ? <> — or the person’s estate may pay for it, from the Home</> : null}. Once, never again: no rent, no resale.</p>
             {v.price.protectedBy
-              ? <p className="price-domain"><strong>{v.name.split('.')[0]} is a domain.</strong> {v.price.protectedBy} exists, so this name belongs to whoever can receive mail there: the buyer’s Home must hold a verified email at {v.price.protectedBy}. Adding one is under the Home’s Security section.</p>
+              ? <p className="price-domain"><strong>{v.price.label} is a domain.</strong> {v.price.protectedBy} exists, so this name belongs to whoever can receive mail there: the buyer’s Home must hold a verified email at {v.price.protectedBy}. Adding one is under the Home’s Security section.</p>
               : v.price.dnsUnknown ? <p className="quiet">Whether a domain protects this label could not be checked just now; the Home checks again at purchase.</p>
-              : <p className="quiet">No domain protects this label ({v.name.split('.')[0]}.com and .org do not exist), so any agent of the right kind may buy it.</p>}
+              : <p className="quiet">No domain protects this label ({v.price.label}.com and .org do not exist), so any agent of the right kind may buy it.</p>}
           </div>
         </section>
       )}
       {v.availability && (
         <section>
-          <h2>Who could {v.price ? 'buy' : 'claim'} it</h2>
+          <h2>Who could {v.price ? 'buy' : v.form === 'subname' ? 'issue' : 'claim'} it</h2>
+          {v.form === 'subname' && <Issued v={v} />}
           <p><strong>{v.availability.by.charAt(0).toUpperCase() + v.availability.by.slice(1)}.</strong> {v.availability.rule}</p>
           {v.status === 'available' && v.form === 'canonical' && v.tld && !elsewhere && !v.rootedAt && (
             <div className="home-cta register">
@@ -65,7 +94,8 @@ function Free({ v }: { v: NameView }): ReactNode {
               <div className="home-cta-row"><a className="button" href={`https://${v.rootedAt.host}/register/${encodeURIComponent(v.name)}`} rel="noreferrer">Register {v.name} on {v.rootedAt.town} →</a></div>
             </div>
           )}
-          {v.status === 'available' && v.form !== 'canonical' && <AtYourHome estates={v.estates} verb="Issuing a scoped name" />}
+          {v.status === 'available' && (v.form === 'scoped' || v.form === 'type-node') && <AtYourHome estates={v.estates} verb="Issuing a scoped name" />}
+          {v.status === 'available' && v.form === 'subname' && <AtYourHome estates={v.estates} verb={`Issuing a name under ${v.lineage[v.lineage.length - 1]?.name ?? 'a name you own'}`} />}
         </section>
       )}
       <Stamped s={v} />
@@ -140,8 +170,11 @@ function Can({ v }: { v: NameView }): ReactNode {
 }
 
 function Under({ v }: { v: NameView }): ReactNode {
-  if (!v.childCount) return <p className="quiet">No names are registered under {v.name}.{v.kind === 'org' || v.kind === 'workspace' ? ' An organization can issue scoped names here, like vault.svc@' + v.name + '.' : ''}</p>;
+  if (!v.childCount) return <p className="quiet">No names are registered under {v.name}. Its owner issues names under it, free, from their Home{v.kind === 'org' || v.kind === 'workspace' ? ' — like youth.' + v.name + ', or a scoped name like vault.svc@' + v.name : ''}.</p>;
   return (
+    <>
+    <h3>Names under {v.name}</h3>
+    <p className="quiet">Issued by its owner. {v.childCount} {v.childCount === 1 ? 'name' : 'names'}, in the order the chain holds them.</p>
     <ul className="rows">
       {v.children.map((c) => (
         <li key={c.name} className="row">
@@ -152,6 +185,7 @@ function Under({ v }: { v: NameView }): ReactNode {
       ))}
       {v.childCount > v.children.length && <li className="quiet">…and {v.childCount - v.children.length} more.</li>}
     </ul>
+    </>
   );
 }
 
@@ -164,6 +198,8 @@ function Details({ v }: { v: NameView }): ReactNode {
       {d && <>
         <dt>Under</dt><dd>{d.parent.includes('.') ? <Link href={nameHref(d.parent)}>{d.parent}</Link> : <Link href={rootHref(d.parent)}>.{d.parent}</Link>}</dd>
         <dt>Owner</dt><dd>{v.owner ? <Addr address={v.owner} name={v.ownerName} full /> : '—'}</dd>
+        {v.issuance && <><dt>Issued</dt><dd>{v.issuance.sentence}{v.issuance.by ? <> <Addr address={v.issuance.by} /></> : null}</dd></>}
+        {v.lineage.map((a) => <span key={a.onChainName} className="contents"><dt>Owner of {a.name}</dt><dd>{a.owner ? <Addr address={a.owner} /> : a.exists ? '—' : 'Not registered.'}</dd></span>)}
         <dt>Resolver</dt><dd>{d.resolver ? <span className="mono break">{d.resolver}</span> : 'None'}</dd>
         <dt>Subregistry</dt><dd>{d.subregistry ? <span className="mono break">{d.subregistry}</span> : 'None. Only the owner registers names under it.'}</dd>
         <dt>Registered</dt><dd>{date(d.registeredAt)}</dd>
@@ -232,7 +268,9 @@ export function Name({ name }: { name: string }): ReactNode {
             <Glyph kind={n.kind} lit={!mismatch} size={72} />
             <div>
               <h1>{n.name} <Chip kind={mismatch ? 'mismatch' : 'registered'} />{n.legacy && <Chip kind="legacy" />}</h1>
-              <p className="lede">{n.displayName ? `${n.displayName}. ` : ''}{n.names ? `A name ending in .${n.tld} names ${n.names}.` : n.form === 'type-node' ? 'A type node: it holds an organization’s scoped names.' : 'An untyped name.'}</p>
+              <Lineage v={n} />
+              <p className="lede">{n.displayName ? `${n.displayName}. ` : ''}{n.names ? `A name ending in .${n.tld} names ${n.names}.` : n.form === 'type-node' ? 'A type node: it holds an organization’s scoped names.' : n.form === 'subname' ? `A name under ${n.lineage[n.lineage.length - 1]?.name ?? n.parent}. Its ending names no type${n.declared?.noun ? `; the agent declares itself ${n.declared.noun}` : ''}.` : n.form === 'untyped' ? `A name under .${n.tld}. The ending names no type${n.declared?.noun ? `; the agent declares itself ${n.declared.noun}` : ''}.` : 'An untyped name.'}</p>
+              {n.form === 'subname' && <Issued v={n} />}
               {n.identity?.canonical && <p className="title-addr"><span className="quiet">agent</span> <span className="mono">{n.identity.canonical}</span> <Copy value={n.identity.canonical} label="canonical id" /><span className="quiet"> · its canonical id{n.identity.canonicalTown ? `, home in the ${n.identity.canonicalTown} town` : ''}</span></p>}
               {n.agent && <p className="title-addr"><span className="quiet">points at{n.rootedAt ? `, on the root (${n.rootedAt.town})` : ', on this chain'}</span> <Addr address={n.agent} full />{n.identity?.here?.role === 'satellite' ? <span className="quiet"> · the agent’s account here, not its canonical id</span> : null}</p>}
             </div>
@@ -241,7 +279,7 @@ export function Name({ name }: { name: string }): ReactNode {
           <Banners banners={n.banners} />
           {n.signals && <section aria-label="Signals"><Signals signals={n.signals} /></section>}
           <section>
-            <Tabs active={tab} onPick={setTab} tabs={[{ id: 'profile', label: 'Profile' }, { id: 'records', label: 'Records', count: n.records.length }, { id: 'can', label: 'Who can do what' }, { id: 'under', label: 'Names under it', count: n.childCount }, { id: 'details', label: 'Details' }]} />
+            <Tabs active={tab} onPick={setTab} tabs={[{ id: 'profile', label: 'Profile' }, { id: 'records', label: 'Records', count: n.records.length }, { id: 'can', label: 'Who can do what' }, { id: 'under', label: `Names under ${n.name}`, count: n.childCount }, { id: 'details', label: 'Details' }]} />
             <div role="tabpanel" className="panel">
               {tab === 'profile' && <Profile v={n} />}
               {tab === 'records' && <Records v={n} />}

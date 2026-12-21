@@ -59,7 +59,7 @@ export function RegisterPage({ name }: { name: string }): ReactNode {
       const own = asOwn ?? canBeOwn;
       const price = n.price;
       const protectedBy = price?.protectedBy ?? null;
-      const label = n.name.split('.')[0] ?? '';
+      const label = n.label;
       const after = coins?.coins !== null && coins?.coins !== undefined && price ? coins.coins - price.coins : null;
       const shortOfCoins = after !== null && after < 0;
       const words = { ...(displayName.trim() ? { displayName: displayName.trim() } : {}), ...(about.trim() ? { about: about.trim() } : {}) };
@@ -67,6 +67,11 @@ export function RegisterPage({ name }: { name: string }): ReactNode {
         if (!session) { go(connectHref(path)); return; }
         void run(own ? handoffHref(session.estate, { claim: label, tld, ...words }) : handoffHref(session.estate, { charter: kind?.kind ?? 'org', claim: label, tld, ...words }));
       };
+      if (n.form === 'subname' && n.status !== 'invalid') {
+        // No claim page for a subname (spec 459 §4.7): the owner of its parent issues it, free, from their Home.
+        const parent = n.lineage[n.lineage.length - 1]?.name ?? n.parent ?? '';
+        return <section><h1>{n.name}</h1><p className="lede">A name under {parent} is not registered here: it is issued by the owner of <Link href={nameHref(parent)}>{parent}</Link>, free, from their Home.</p><p><Link href={nameHref(n.name)}>The name's page →</Link></p></section>;
+      }
       if (n.status === 'invalid' || n.form !== 'canonical') {
         return <section><h1>{n.name}</h1><p className="lede">{n.invalid?.detail ?? 'Only a canonical name is registered here.'}</p><p><Link href={nameHref(n.name)}>The name's page →</Link></p></section>;
       }
@@ -123,6 +128,7 @@ export function RegisterPage({ name }: { name: string }): ReactNode {
                     {session && !treasury && agents !== null && <div className="quiet"><dt>Treasury</dt><dd>none yet — your Home makes one, with 1,000 SHQ</dd></div>}
                   </dl>
                 ) : <p>Free to claim: one signed operation at your Home.</p>}
+                {price?.estateMayPay && <p className="quiet">Or your estate may pay the {price.coins} {price.coin} for you: your Home offers it at the name desk when the estate pays for its people’s names.</p>}
                 {protectedBy && <p className="banner banner-warn"><strong>{label} is a domain.</strong> {protectedBy} exists, so this name belongs to whoever can receive mail there: your Home must hold a verified email at {protectedBy}. Adding one is under the Home's Security section; the Home asks for it when you register.</p>}
                 {shortOfCoins && <p className="banner banner-warn"><strong>Short by {-after!} {coins?.coin}.</strong> Your treasury does not hold the price.</p>}
               </li>
