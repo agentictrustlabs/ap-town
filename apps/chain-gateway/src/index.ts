@@ -6,6 +6,8 @@ import { isAllowed, isWrite, CACHE_TTL_S, injectEstimateGasCap, type Rpc } from 
 import { publicRefusal, publicTargets } from './public';
 import type { Sample } from './ops';
 import { withRedaction } from '@ap-town/redact';
+import { buildSignerBackend, createKmsViemAccount, PER_ACT_SIGNING_PURPOSES } from '@agenticprimitives/key-custody';
+import { answerPaymaster, isPaymasterMethod, paymasterConfig, RefusedError, type PaymasterConfig, type PaymasterEnv, type PaymasterSigner } from './paymaster';
 export { RateLimiter } from './ratelimit';
 export { ChainOpsDO } from './ops-do';
 export type { ChainGatewayOpsSummaryV1 } from './ops';
@@ -20,9 +22,11 @@ export type { ChainGatewayOpsSummaryV1 } from './ops';
 // Tunnel, with no hostname published and no port opened. When it is bound, every forward goes through it; ORIGIN
 // is still the URL sent (the service routes by its own host and port, not the URL's) and still scopes the read
 // cache, so name it after the chain, e.g. http://<town>-chain-rpc/. Unbound, ORIGIN is fetched as before.
-interface Env { TOKENS: KVNamespace; RATE: DurableObjectNamespace; OPS?: DurableObjectNamespace; ORIGIN: string; CHAIN?: { fetch: typeof fetch }; ESTIMATE_GAS_CAP?: string; ORIGIN_CLIENT_ID?: string; ORIGIN_CLIENT_SECRET?: string; TOWN_OPS_TOKEN?: string; CHAIN_GENERATION?: string;
+interface Env extends PaymasterEnv { TOKENS: KVNamespace; RATE: DurableObjectNamespace; OPS?: DurableObjectNamespace; ORIGIN: string; CHAIN?: { fetch: typeof fetch }; ESTIMATE_GAS_CAP?: string; ORIGIN_CLIENT_ID?: string; ORIGIN_CLIENT_SECRET?: string; TOWN_OPS_TOKEN?: string; CHAIN_GENERATION?: string;
   /** Contracts anyone may send transactions to without a token (comma-separated). Unset: token-only. */
-  PUBLIC_TO?: string; PUBLIC_READ_RPS?: string; PUBLIC_WRITE_RPS?: string; }
+  PUBLIC_TO?: string; PUBLIC_READ_RPS?: string; PUBLIC_WRITE_RPS?: string;
+  /** The paymaster's on-chain `verifyingSigner` (optional): when set, the AKCS key must be that address or nothing is signed. */
+  PAYMASTER_VERIFYING_SIGNER?: string; }
 /** A token row. `estate` and `kind` (spec 436 §6.1) attribute the caller to its context; rows written before 2026-10-10 lack them and read as an unattributed application. */
 interface TokenRecord { app: string; readRps: number; writeRps: number; estate?: string; kind?: 'estate-app' | 'town-service' | 'application' }
 const err = (id: unknown, code: number, message: string, status = 200) =>
@@ -52,6 +56,43 @@ const sampleOf = (rec: TokenRecord | null, calls: Rpc[] | null, patch: Partial<S
     method: methods.length === 1 ? methods[0]! : methods.length ? 'batch' : '(none)', kind2: writes && reads ? 'mixed' : writes ? 'write' : 'read', outcome: 'forwarded', ...patch,
   };
 };
+
+/** The paymaster signer: the town's AKCS key, built once per isolate (its address is read once from the key custody). */
+let pmSigner: { key: string; account: Promise<PaymasterSigner & { address: string }> } | null = null;
+function paymasterSigner(cfg: PaymasterConfig): Promise<PaymasterSigner & { address: string }> {
+  const key = `${cfg.akcs.baseUrl}|${cfg.akcs.tenantId}|${cfg.akcs.keyId}`;
+  if (pmSigner?.key !== key) {
+    const backend = buildSignerBackend({
+      backend: 'agentic-kms', environment: 'production', config: { agenticKeyId: cfg.akcs.keyId },
+      agenticKms: { baseUrl: cfg.akcs.baseUrl, tenantId: cfg.akcs.tenantId, tokenProvider: async () => cfg.akcs.token, signingPurpose: 'PERSONAL_SIGN_DIGEST' },
+    });
+    // Each act names itself: signMessage is PERSONAL_SIGN_DIGEST, the only purpose the `<town>-paymaster` caller holds.
+    const account = createKmsViemAccount(backend, { purposes: PER_ACT_SIGNING_PURPOSES }) as Promise<PaymasterSigner & { address: string }>;
+    account.catch(() => { pmSigner = null; });
+    pmSigner = { key, account };
+  }
+  return pmSigner.account;
+}
+
+/** One ERC-7677 call: only a token that may send transactions is sponsored, counted as one write. */
+async function sponsor(env: Env, rec: TokenRecord, call: Rpc): Promise<Response> {
+  const cfg = paymasterConfig(env);
+  if (typeof cfg === 'string') return err(call.id, -32601, cfg, 404);
+  if (!(rec.writeRps > 0)) return err(call.id, -32001, 'this app token may not send transactions, so it is not sponsored', 403);
+  const ok = await env.RATE.get(env.RATE.idFromName(rec.app)).fetch('https://rl/take', { method: 'POST', body: JSON.stringify({ reads: 0, writes: 1, readRps: rec.readRps, writeRps: rec.writeRps }) }).then(r => r.json() as Promise<{ ok: boolean; retryAfter?: number }>);
+  if (!ok.ok) return err(call.id, -32005, `rate limited (retry ~${ok.retryAfter}s)`, 429);
+  try {
+    const signer = await paymasterSigner(cfg);
+    if (env.PAYMASTER_VERIFYING_SIGNER && signer.address.toLowerCase() !== env.PAYMASTER_VERIFYING_SIGNER.toLowerCase()) {
+      return err(call.id, -32603, 'the paymaster key is not the paymaster\'s verifying signer: nothing signed', 503);
+    }
+    const result = await answerPaymaster(call.method, call.params, cfg, signer, Math.floor(Date.now() / 1000));
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: call.id ?? null, result }), { headers: { 'content-type': 'application/json' } });
+  } catch (e) {
+    if (e instanceof RefusedError) return err(call.id, -32602, e.message);
+    return err(call.id, -32603, 'the paymaster signer could not sign', 502);
+  }
+}
 
 /** The read-cache key. caches.default is shared by EVERY Worker on the zone, so a key without the origin
  *  lets two gateways on one zone — two estates, or two chains — answer from each other's entries: a
@@ -116,6 +157,13 @@ export default withRedaction({
       if (!rec) { record(env, ctx, [sampleOf(null, null, { outcome: 'denied', denied: 'badToken' })]); return err(null, -32001, 'unknown or revoked app token', 401); }
       let body: Rpc | Rpc[]; try { body = await req.json(); } catch { record(env, ctx, [sampleOf(rec, null, { outcome: 'denied', denied: 'batchShape' })]); return err(null, -32700, 'parse error'); }
       calls = Array.isArray(body) ? body : [body];
+      // ERC-7677: the town's paymaster signer. One call per request, with a token (never public).
+      if (calls.some((c) => isPaymasterMethod(c?.method))) {
+        if (!bearer || Array.isArray(body)) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(calls[0]?.id ?? null, -32601, 'paymaster methods: one call per request, with an app token', 403); }
+        const res = await sponsor(env, rec, body as Rpc);
+        record(env, ctx, [sampleOf(rec, calls, { outcome: res.ok ? 'forwarded' : 'denied', ...(res.ok ? {} : { denied: 'disallowedMethod' as const }) })]);
+        return res;
+      }
       const gasCapInjected = injectEstimateGasCap(calls, env.ESTIMATE_GAS_CAP);
       if (calls.length === 0 || calls.length > 50) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'batchShape' })]); return err(null, -32600, 'empty or oversized batch'); }
       for (const c of calls) if (typeof c?.method !== 'string' || !isAllowed(c.method)) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(c?.id ?? null, -32601, `method not permitted: ${c?.method}`, 403); }

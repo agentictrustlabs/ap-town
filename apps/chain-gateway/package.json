@@ -2,7 +2,7 @@
   "name": "@ap-town/chain-gateway",
   "version": "0.0.1",
   "private": true,
-  "description": "Chain RPC gateway Worker: per-app tokens (Bearer or ?k=), JSON-RPC method allow-list, per-app rate limit (Durable Object), read cache, optional eth_estimateGas gas-cap injection, forward to a private origin. Deployed infra (apps/*), not a Ring-0 primitive.",
+  "description": "Chain RPC gateway Worker: per-app tokens (Bearer or ?k=), JSON-RPC method allow-list, per-app rate limit (Durable Object), read cache, optional eth_estimateGas gas-cap injection, forward to a private origin; and the town's ERC-7677 paymaster signer (an AKCS key). Deployed infra (apps/*), not a Ring-0 primitive.",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
@@ -11,7 +11,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ap-town/redact": "workspace:*"
+    "@agenticprimitives/audit": "1.0.0-alpha.50",
+    "@agenticprimitives/connect-auth": "1.0.0-alpha.50",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.50",
+    "@agenticprimitives/types": "1.0.0-alpha.50",
+    "@ap-town/redact": "workspace:*",
+    "viem": "2.52.2"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260605.1",
