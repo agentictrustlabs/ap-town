@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
-    "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
+    "@agenticprimitives/agent-naming": "1.0.0-alpha.51",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.50",
     "@agenticprimitives/chain-state": "0.0.0-alpha.6",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
