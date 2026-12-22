@@ -47,7 +47,15 @@ export interface NameIdentity {
 }
 
 /** What a free name costs here (spec 431): whole coins, and the domain that protects the label, if any. */
-export interface NamePrice { coins: number; coin: string; protectedBy: string | null; dnsUnknown: boolean }
+export interface NamePrice {
+  coins: number; coin: string; protectedBy: string | null; dnsUnknown: boolean;
+  /** The label priced (the name's first label, at the root). */
+  label: string;
+  /** The priced subregistry the price was read from (`priceOf(label)`, on chain). */
+  subregistry: Address;
+  /** The person's estate may pay for it (estate credits, spec 460 §0b′) instead of the buyer's treasury. */
+  estateMayPay: boolean;
+}
 /** What a registered name was bought for, when it was bought (read from the priced subregistry, never a log). */
 export interface Purchase { coins: number; coin: string; at: number }
 
@@ -107,6 +115,29 @@ export interface CanRow {
 
 export type NameStatus = 'registered' | 'available' | 'expired' | 'invalid' | 'not-claimable';
 
+/** One name above a subname, from its registrable domain down to its parent (spec 459 §4.7 N8). */
+export interface LineageRow {
+  /** Display form. */
+  name: string;
+  onChainName: string;
+  /** Registered on this chain (the chain of record). */
+  exists: boolean;
+  owner: Address | null;
+}
+
+/**
+ * How a name is (or would be) issued: at the root — bought, claimed, or by the root's owner — or below it, by the owner
+ * of its parent (free, from the owner's Home) or through a subregistry the parent's owner named.
+ */
+export interface Issuance {
+  how: 'bought' | 'claimed' | 'root-owner' | 'parent-owner' | 'subregistry';
+  /** The parent, display form (a root as `.me`). */
+  parent: string;
+  /** Who issues: the parent's owner, or the contract issuing for it. */
+  by: Address | null;
+  sentence: string;
+}
+
 export interface NameView extends Stamp {
   input: string;
   status: NameStatus;
@@ -114,8 +145,20 @@ export interface NameView extends Stamp {
   invalid?: { rule: string; detail: string };
   name: string;
   onChainName: string;
-  form: 'canonical' | 'scoped' | 'legacy' | 'type-node' | 'root';
+  /** `subname`: 3+ labels issued by a name's owner, any depth (spec 459 §4.7); `untyped`: a name under `.town` / `.estate`. */
+  form: 'canonical' | 'scoped' | 'legacy' | 'type-node' | 'root' | 'subname' | 'untyped';
+  /** The root (the last label). For a subname the suffix names no type. */
   tld: string | null;
+  /** The name's own first label on chain (`camp` for `camp.youth.riverbend.org`). */
+  label: string;
+  /** The on-chain parent (`youth.riverbend.org`; a root as `org`); null for an invalid input. */
+  parent: string | null;
+  /** Labels on chain, root included (2 for `alice.me`); 0 for an invalid input. */
+  depth: number;
+  /** The names above this one, registrable domain first, down to its parent — empty at the root level. */
+  lineage: LineageRow[];
+  /** How this name is (registered) or would be (free) issued. */
+  issuance: Issuance | null;
   kind: PlaceKind;
   /** 'a person', 'an organization', … what the suffix says a name here is. */
   names: string | null;

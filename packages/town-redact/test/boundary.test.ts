@@ -235,7 +235,7 @@ describe('no configured secret leaves an operator script (audit fix-up 5)', () =
     mkdirSync(join(dir, 'demo'), { recursive: true });
     mkdirSync(join(dir, 'operations'), { recursive: true });
     writeFileSync(join(dir, 'apps/discovery-connector/.env.gateway.local'), envFile);
-    writeFileSync(join(dir, 'apps/town-agent/wrangler.toml'), `CONTEXT_AGENTS = "{\\"town\\":\\"town.svc\\"}"\n`);
+    writeFileSync(join(dir, 'apps/town-agent/wrangler.toml'), `CONTEXT_AGENTS = "{\\"town\\":\\"faith-town.workspace\\"}"\n`);
     writeFileSync(join(dir, 'demo/gateway.faithnet.json'), JSON.stringify({ service: { name: 'gateway.svc', sa: '0x' + '44'.repeat(20) } }));
     writeFileSync(join(dir, 'persona.json'), JSON.stringify({ eoaPrivateKey: KEY_HEX }));
     writeFileSync(join(dir, 'no-network.mjs'), NO_NETWORK);

@@ -46,7 +46,7 @@
     "@agenticprimitives/key-custody": "1.0.0-alpha.50",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/agent-account": "1.0.0-alpha.50",
-    "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
+    "@agenticprimitives/agent-naming": "1.0.0-alpha.51",
     "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@agenticprimitives/delegation": "1.0.0-alpha.50",
     "viem": "2.52.2",

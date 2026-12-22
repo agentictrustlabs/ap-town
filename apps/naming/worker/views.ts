@@ -1,13 +1,13 @@
 // The naming service's answers (spec 430 §3–§4), assembled from chain reads. Everything here is a READ of public
 // state; nothing is stored, signed or granted. Each view states what the contracts check and no more.
 import {
-  AGENT_TLDS, LEGACY_TLDS, RESERVED_LABELS, namehash, parseAgentName, priceOf, pricedSubregistryAbi,
+  AGENT_TLDS, LEGACY_TLDS, RESERVED_LABELS, isSubname, parseAgentName, pricedSubregistryAbi,
   typedNameForLabel, validateTypedClaim, type ParsedAgentName,
 } from '@agenticprimitives/agent-naming';
 import { TOWNS, placeAgent, type TownManifest } from '@ap-town/town-model';
-import { concat, isAddress, keccak256 } from 'viem';
+import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, concat, erc20Abi, isAddress, keccak256 } from 'viem';
 import type {
-  Address, AddressView, Banner, CanRow, ClaimedElsewhere, DisplayView, EstateOfAgent, EstateRef, Hex, NameRow, NameView, RecordRow,
+  Address, AddressView, Banner, CanRow, ClaimedElsewhere, DisplayView, EstateOfAgent, EstateRef, Hex, Issuance, LineageRow, NameRow, NameView, RecordRow,
   RootPage, RootView, SearchRow, SearchView, Signal, Stamp, TownView,
 } from '../src/api-types';
 import type { PlaceKind } from '@ap-town/town-scene';
@@ -53,6 +53,65 @@ export interface Ctx {
 }
 
 const lower = (a: string): Address => a.toLowerCase() as Address;
+
+/**
+ * The node of a dotted on-chain name, any depth: keccak over the labels and nothing else (ENS namehash). Computed here,
+ * not by the naming package, because a node is a fact of the labels — it must not depend on which roots a published
+ * package knows (a root added after it, like `.estate` once was, would throw `unknown_tld`).
+ */
+export const nodeOfName = (onChain: string): Hex =>
+  (onChain ? onChain.split('.').reverse() : []).reduce<Hex>((acc, label) => keccak256(concat([acc, keccak256(new TextEncoder().encode(label))])) as Hex, `0x${'0'.repeat(64)}` as Hex);
+
+// ── what a name costs (spec 431; 460 §0b) ────────────────────────────────────────────────────────────────────────────
+//
+// A root is PRICED when its subregistry is a PricedSubregistry, and the price is what that contract says —
+// `priceOf(label)`, read on chain, in the coin it takes (`COIN()`). The deployment's `pricedSubregistries` names some
+// of them; a town made as data (AP Commons) does not, so a subregistry the deployment does not call open or priced is
+// ASKED: a contract with no `COIN()` reverts (or answers nothing) and is not priced. Any other failure is a failed
+// read and is thrown, never taken for "free" (ADR-0013).
+
+export interface Pricing {
+  subregistry: Address;
+  coin: { address: Address; symbol: string; decimals: number };
+  /** What `label` costs, in coins, read from the contract. Throws for a label the contract refuses (under three characters). */
+  priceOf(label: string): Promise<number>;
+}
+
+const pricingMemo = new WeakMap<object, Map<string, Promise<Pricing | null>>>();
+const notThere = (e: unknown): boolean => e instanceof BaseError && !!e.walk((x) => x instanceof ContractFunctionRevertedError || x instanceof ContractFunctionZeroDataError);
+
+export function pricingOf(ctx: Ctx, subregistry: Address | null): Promise<Pricing | null> {
+  if (!subregistry) return Promise.resolve(null);
+  const a = lower(subregistry);
+  const { chain } = ctx;
+  if (chain.open.has(a)) return Promise.resolve(null);
+  let memo = pricingMemo.get(chain);
+  if (!memo) { memo = new Map(); pricingMemo.set(chain, memo); }
+  const hit = memo.get(a);
+  if (hit) return hit;
+  const read = <T,>(address: Address, abi: unknown, fn: string, args: readonly unknown[] = []) =>
+    chain.client.readContract({ address, abi: abi as never, functionName: fn as never, args: args as never }) as Promise<T>;
+  const job = (async (): Promise<Pricing | null> => {
+    let coinAddr: Address;
+    try { coinAddr = lower(await read<Address>(a, pricedSubregistryAbi, 'COIN')); } catch (e) {
+      if (notThere(e) && !chain.pricedSet.has(a)) return null;
+      throw e;
+    }
+    const coin = chain.coin && lower(chain.coin.address) === coinAddr
+      ? { address: coinAddr, symbol: chain.coin.symbol, decimals: chain.coin.decimals }
+      : await Promise.all([read<string>(coinAddr, erc20Abi, 'symbol'), read<number>(coinAddr, erc20Abi, 'decimals')]).then(([symbol, decimals]) => ({ address: coinAddr, symbol, decimals: Number(decimals) }));
+    return {
+      subregistry: a, coin,
+      async priceOf(label: string) { return unitsToCoins(await read<bigint>(a, pricedSubregistryAbi, 'priceOf', [label]), coin.decimals); },
+    };
+  })();
+  memo.set(a, job);
+  job.catch(() => memo!.delete(a));
+  return job;
+}
+
+/** Coin units → coins, exact for whole coins and to the coin's own decimals otherwise. */
+const unitsToCoins = (units: bigint, decimals: number): number => Number(units) / 10 ** decimals;
 const nz = (a: string | null | undefined): Address | null => (a && a !== ZERO ? lower(a) : null);
 
 export const estatesOf = (town: TownManifest): EstateRef[] => town.estates.map((e) => ({ id: e.id, home: e.home, naming: `${e.home.replace(/\/$/, '')}/naming` }));
@@ -90,7 +149,7 @@ async function readEstateOfAgent(ctx: Ctx, agent: Address): Promise<EstateOfAgen
   // knows and throws `unknown_tld` for a root added after that package was published — which is every
   // new root, including `.estate`. A node is keccak over the labels and nothing else; what the agent
   // DECLARED is the fact being reported, and this read must not depend on a package's root list.
-  const node = name.split('.').reverse().reduce<Hex>((acc, label) => keccak256(concat([acc, keccak256(new TextEncoder().encode(label))])) as Hex, `0x${'0'.repeat(64)}` as Hex);
+  const node = nodeOfName(name.toLowerCase());
   const estateAgent = nz(await ctx.chain.ur<Address>('resolveName', [node]).catch(() => ZERO));
   const home = estateAgent ? (await ctx.chain.profile<string>('getStringProperty', [estateAgent, ATL_HOMEPAGE]).catch(() => '')).trim() : '';
   return { name, id: known?.id ?? null, home: home || null, agent: estateAgent };
@@ -105,11 +164,14 @@ export function displayOf(onChain: string): string {
   try { return parseAgentName(onChain).normalized; } catch { return onChain; }
 }
 
-/** What kind of place a name is, from its own suffix (the label just before a context, or the last label). */
+/** What kind of place a name is, from its own suffix (the label just before a context, or the last label). A subname's
+ *  or a place root's suffix names no type (spec 459 §4.7): what it is is its agent's own record, so it reads untyped here. */
 function kindOfName(display: string): ReturnType<typeof kindOfTld> {
-  const head = display.split('@')[0] ?? display;
-  const parts = head.split('.');
-  return kindOfTld(parts.length > 1 ? parts[parts.length - 1]! : null);
+  let p: ParsedAgentName;
+  try { p = parseAgentName(display); } catch { return kindOfTld(display.split('.').pop() ?? null); } // an unlabelled child: its root
+  if (p.kind === 'subname' || p.kind === 'untyped' || p.kind === 'root') return kindOfTld(null);
+  if (p.kind === 'type-node') return kindOfTld(p.tld ?? null);
+  return kindOfTld(p.handle?.tld ?? p.tld ?? null);
 }
 
 // ── roots ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -120,17 +182,29 @@ function issuingSentence(tld: string, subregistry: Address | null, open: boolean
   return `Only the root's owner issues names under .${tld}.`;
 }
 
+/** The sentence for a priced root: what a name costs, read from the contract — flat, or by length. */
+function pricedSentence(tld: string, coin: string, long: number, short: number): string {
+  const cost = long === short ? `${long} ${coin} a name` : `${long} ${coin} for eight letters or more, up to ${short} for three`;
+  return `Bought: a .${tld} name costs ${cost}, paid from the agent's treasury — or by the person's estate, which may pay for its people's names. One per agent; never expires, never released.`;
+}
+
 async function rootViewOf(ctx: Ctx, node: Hex): Promise<RootView> {
   const { chain, town } = ctx;
   const [label, count, sub] = await Promise.all([chain.reg<string>('label', [node]), chain.reg<bigint>('childCount', [node]), chain.reg<Address>('subregistry', [node])]);
   const subregistry = nz(sub);
-  const priced = !!subregistry && chain.pricedSet.has(subregistry);
+  const pricing = await pricingOf(ctx, subregistry);
+  const priced = !!pricing;
   const open = !!subregistry && chain.open.has(subregistry);
   let baseCoins: number | null = null;
-  if (priced) { try { baseCoins = priceOf('abcdefgh', label); } catch { baseCoins = null; } }
+  let issuing = issuingSentence(label, subregistry, open);
+  if (pricing) {
+    const [long, short] = await Promise.all([pricing.priceOf('abcdefgh'), pricing.priceOf('abc')]);
+    baseCoins = long;
+    issuing = pricedSentence(label, pricing.coin.symbol, long, short);
+  }
   return {
     tld: label, priced, baseCoins, names: nounOfTld(label), kind: kindOfTld(label), legacy: !typeOfTld(label), count: Number(count),
-    issuing: priced ? `Bought: a .${label} name costs Sheqel, paid from the agent's treasury — ${baseCoins ?? '?'} SHQ for eight letters or more, up to 49 for three. One per agent; never expires, never released.` : issuingSentence(label, subregistry, open), subregistry, open,
+    issuing, subregistry, open,
     estates: town.estates.filter((e) => e.nameRoots.includes(label)).map((e) => e.id),
   };
 }
@@ -152,7 +226,7 @@ export async function rootViews(ctx: Ctx): Promise<RootView[]> {
 /** Names directly under `parentOnChain`, in the chain's own order (registration order), a slice at a time. */
 async function rowsUnder(ctx: Ctx, parentOnChain: string, from: number, size: number): Promise<{ rows: NameRow[]; total: number }> {
   const { chain } = ctx;
-  const parent = namehash(parentOnChain) as Hex;
+  const parent = nodeOfName(parentOnChain);
   const hashes = await chain.reg<Hex[]>('childLabelhashes', [parent]);
   const slice = hashes.slice(from, from + size);
   // A child's node is keccak(parent ‖ labelhash) — computed here, not read (the registry stores the labelhash).
@@ -261,34 +335,75 @@ function capabilities(v: { name: string; tld: string | null; owner: Address | nu
   return rows;
 }
 
+/** A name's display form for a sentence: a root as `.me`, a name as itself. */
+const shown = (onChain: string): string => (onChain.includes('.') ? displayOf(onChain) : `.${onChain}`);
+
+/**
+ * How a name is — or would be — issued, from its parent's state on chain (spec 459 §4.7). At the root level: bought
+ * through a priced subregistry, claimed through an open one, or by the root's owner. Below it: by the parent's owner,
+ * free, from their Home — or through a subregistry that owner named.
+ */
+function issuanceOf(args: { parentOnChain: string; atRoot: boolean; parentOwner: Address | null; parentSub: Address | null; pricing: Pricing | null; open: boolean }): Issuance {
+  const { parentOnChain, atRoot, parentOwner, parentSub, pricing, open } = args;
+  const parent = shown(parentOnChain);
+  if (pricing) return { how: 'bought', parent, by: pricing.subregistry, sentence: `Bought at the ${parent} name desk (its priced subregistry), paid in ${pricing.coin.symbol} by the agent's treasury or by the person's estate.` };
+  if (atRoot && open) return { how: 'claimed', parent, by: parentSub, sentence: `Claimed through the open subregistry of ${parent}: one name per agent, free.` };
+  if (parentSub) return { how: 'subregistry', parent, by: parentSub, sentence: `Issued through the contract the owner of ${parent} named to issue names under it.` };
+  if (atRoot) return { how: 'root-owner', parent, by: parentOwner, sentence: `Issued by the owner of the ${parent} root.` };
+  return { how: 'parent-owner', parent, by: parentOwner, sentence: `Issued by the owner of ${parent}, free, from their Home. Nobody else can issue a name under ${parent}.` };
+}
+
 export async function nameViewLocal(ctx: Ctx, input: string): Promise<NameView> {
   const { chain, town } = ctx;
   const s = await stamp(ctx);
   const estates = estatesOf(town);
   const raw = input.trim();
   const blank = (over: Partial<NameView>): NameView => ({
-    ...s, input: raw, status: 'invalid', name: raw.toLowerCase(), onChainName: raw.toLowerCase(), form: 'canonical', tld: null, kind: 'legacy', names: null,
+    ...s, input: raw, status: 'invalid', name: raw.toLowerCase(), onChainName: raw.toLowerCase(), form: 'canonical', tld: null, label: '', parent: null, depth: 0, lineage: [], issuance: null,
+    kind: 'legacy', names: null,
     legacy: false, node: ZERO_NODE, agent: null, displayName: null, owner: null, ownerName: null, presented: null, presentsThis: false, declared: null,
     typeCheck: null, records: [], signals: null, banners: [], can: [], children: [], childCount: 0, details: null, availability: null, price: null, purchase: null, identity: null, estate: null, estates, ...over,
   });
 
   let p: ParsedAgentName;
   try { p = parseAgentName(raw); } catch (e) { return blank({ invalid: refusal(e) }); }
-  if (p.kind === 'root') return blank({ invalid: { rule: 'root', detail: `.${p.normalized} is a root, not a name. It has its own page.` }, tld: p.normalized, form: 'root' });
+  if (p.kind === 'root') return blank({ invalid: { rule: 'root', detail: `.${p.normalized} is a root, not a name. It has its own page.` }, tld: p.normalized, form: 'root', depth: 1 });
 
   const node = p.node as Hex;
-  const tld = p.kind === 'type-node' ? null : (p.handle?.tld ?? p.tld ?? null);
-  const base = { name: p.normalized, onChainName: p.onChainName, form: p.kind as NameView['form'], tld, kind: p.kind === 'type-node' ? kindOfTld(p.onChainName.split('.')[0] ?? null) : kindOfTld(tld), names: nounOfTld(tld), legacy: !!p.legacy, node };
-  const parentOnChain = p.onChainName.split('.').slice(1).join('.');
-  const parentNode = namehash(parentOnChain) as Hex;
+  // A name at any depth (spec 459 §4.7 N8): the labels say where it hangs. Its parent is the name to the right of its
+  // first label; its registrable domain is its last two labels; everything between is the lineage a subname shows.
+  const labels = p.labels;
+  const plain = p.kind === 'subname' || p.kind === 'untyped';
+  const tld = p.kind === 'type-node' ? null : plain ? (p.tld ?? null) : (p.handle?.tld ?? p.tld ?? null);
+  const atRoot = !isSubname(p);
+  const parentOnChain = p.parent ?? labels.slice(1).join('.');
+  const parentNode = nodeOfName(parentOnChain);
+  const base = {
+    name: p.normalized, onChainName: p.onChainName, form: p.kind as NameView['form'], tld, label: labels[0]!, parent: parentOnChain, depth: labels.length,
+    // A subname's suffix names no type: its kind is its agent's own record (set below, once read), never the root's.
+    kind: p.kind === 'type-node' ? kindOfTld(p.onChainName.split('.')[0] ?? null) : plain ? kindOfTld(null) : kindOfTld(tld),
+    names: plain ? null : nounOfTld(tld), legacy: !!p.legacy, node,
+  };
+  // The names between the registrable domain and the parent (exclusive of the parent, which is read with the rest).
+  const above = labels.length > 3 ? Array.from({ length: labels.length - 3 }, (_, i) => labels.slice(labels.length - 2 - i).join('.')) : [];
 
-  const [exists, ownerRaw, resolverRaw, subRaw, expiry, registeredAt, expired, target, childCount, parentExists, parentSub] = await Promise.all([
+  const [exists, ownerRaw, resolverRaw, subRaw, expiry, registeredAt, expired, target, childCount, parentExists, parentSub, parentOwnerRaw, aboveFacts] = await Promise.all([
     chain.reg<boolean>('recordExists', [node]), chain.reg<Address>('owner', [node]), chain.reg<Address>('resolver', [node]), chain.reg<Address>('subregistry', [node]),
     chain.reg<bigint>('expiry', [node]), chain.reg<bigint>('registeredAt', [node]), chain.reg<boolean>('isExpired', [node]),
     chain.ur<Address>('resolveName', [node]), chain.reg<bigint>('childCount', [node]),
-    chain.reg<boolean>('recordExists', [parentNode]), chain.reg<Address>('subregistry', [parentNode]),
+    chain.reg<boolean>('recordExists', [parentNode]), chain.reg<Address>('subregistry', [parentNode]), chain.reg<Address>('owner', [parentNode]),
+    Promise.all(above.map((n) => Promise.all([chain.reg<boolean>('recordExists', [nodeOfName(n)]), chain.reg<Address>('owner', [nodeOfName(n)])]))),
   ]);
   const owner = nz(ownerRaw);
+  const parentOwner = nz(parentOwnerRaw);
+  const lineage: LineageRow[] = atRoot ? [] : [
+    ...above.map((n, i) => ({ name: displayOf(n), onChainName: n, exists: !!aboveFacts[i]![0], owner: nz(aboveFacts[i]![1]) })),
+    { name: displayOf(parentOnChain), onChainName: parentOnChain, exists: !!parentExists, owner: parentOwner },
+  ];
+  const parentSubAddr = nz(parentSub);
+  const parentPricing = parentExists ? await pricingOf(ctx, parentSubAddr) : null;
+  const parentOpen = !!parentSubAddr && chain.open.has(parentSubAddr);
+  const issuance = parentExists ? issuanceOf({ parentOnChain, atRoot, parentOwner, parentSub: parentSubAddr, pricing: parentPricing, open: parentOpen }) : null;
   const details = (records: Record<string, unknown> = {}): NonNullable<NameView['details']> => ({
     parent: parentOnChain, resolver: nz(resolverRaw), subregistry: nz(subRaw),
     registeredAt: Number(registeredAt) || null, expiry: Number(expiry) || null, hosts: hostsOf(town, records),
@@ -296,31 +411,31 @@ export async function nameViewLocal(ctx: Ctx, input: string): Promise<NameView> 
 
   if (!exists) {
     if (owner && expired) {
-      return blank({ ...base, status: 'expired', owner, details: details(), banners: [{ tone: 'warn', title: 'Expired', body: 'This name was registered and has expired. It no longer resolves, and whoever issues names under its parent can register it again.' }] });
+      return blank({ ...base, lineage, issuance, status: 'expired', owner, details: details(), banners: [{ tone: 'warn', title: 'Expired', body: 'This name was registered and has expired. It no longer resolves, and whoever issues names under its parent can register it again.' }] });
     }
     if (!parentExists) {
-      return blank({ ...base, status: 'not-claimable', availability: { by: 'nobody yet', rule: p.kind === 'scoped' || p.kind === 'type-node' ? `${displayOf(parentOnChain)} is not registered, so nothing can be issued under it.` : `This town has no .${tld} root.` } });
+      return blank({ ...base, lineage, status: 'not-claimable', availability: { by: 'nobody yet', rule: atRoot && !p.context ? `This town has no .${p.tld} root.` : `${displayOf(parentOnChain)} is not registered, so nothing can be issued under it.` } });
     }
-    const parentSubAddr = nz(parentSub);
-    const parentOpen = !!parentSubAddr && chain.open.has(parentSubAddr);
-    const parentPriced = !!parentSubAddr && chain.pricedSet.has(parentSubAddr);
     const noun = nounOfTld(tld);
     let price: NameView['price'] = null;
-    if (parentPriced && tld && p.kind === 'canonical' && chain.coin) {
-      const label = p.onChainName.split('.')[0]!;
-      let coins = 0;
-      try { coins = priceOf(label, tld) ?? 0; } catch { coins = 0; }
+    if (parentPricing && atRoot) {
+      const label = labels[0]!;
+      const coins = await parentPricing.priceOf(label);
       const prot = await protectingDomain(label);
-      price = { coins, coin: chain.coin.symbol, protectedBy: prot.domain, dnsUnknown: prot.unknown && !prot.domain };
+      price = { coins, coin: parentPricing.coin.symbol, label, subregistry: parentPricing.subregistry, estateMayPay: true, protectedBy: prot.domain, dnsUnknown: prot.unknown && !prot.domain };
     }
     const availability = p.kind === 'scoped' || p.kind === 'type-node'
       ? { by: `the context, ${p.context ? `${p.context.label}.${p.context.tld}` : displayOf(parentOnChain)}`, rule: 'A scoped name is issued by its context, from that organization’s Home.' }
-      : parentPriced
-        ? { by: noun ? `${noun}’s agent` : 'an agent', rule: `Bought from that agent’s Home for ${price?.coins ?? '?'} ${chain.coin?.symbol ?? 'coins'}, paid by its treasury in the same signed operation that registers the name. One name per agent under .${tld}; it never expires and is never resold.${price?.protectedBy ? ` ${p.onChainName.split('.')[0]} is a domain: the buyer needs a verified email at ${price.protectedBy} on their Home.` : ''}` }
-        : parentOpen
-          ? { by: noun ? `${noun}’s agent` : 'an agent', rule: `Claimed from that agent’s Home in one signed operation. One name per agent under .${tld}; it never expires.${noun ? ` It reads as ${noun}’s name only while the agent’s own type record says so.` : ''}` }
-          : { by: 'whoever issues names under this root', rule: `Names under .${tld} are not open to claim.` };
-    return blank({ ...base, status: 'available', availability, price });
+      : !atRoot
+        ? parentSubAddr
+          ? { by: `the contract the owner of ${displayOf(parentOnChain)} named`, rule: `A name under ${displayOf(parentOnChain)} is issued by its owner — here through the subregistry ${parentSubAddr} that owner named. Nobody claims it.` }
+          : { by: `the owner of ${displayOf(parentOnChain)}`, rule: `A name under ${displayOf(parentOnChain)} is issued by its owner${parentOwner ? ` (${parentOwner})` : ''}, from their Home, free. Nobody else can claim it.` }
+        : parentPricing
+          ? { by: noun ? `${noun}’s agent` : 'an agent', rule: `Bought from that agent’s Home for ${price?.coins ?? '?'} ${parentPricing.coin.symbol}, paid by its treasury — or by the person’s estate, which may pay for it — in the same signed operation that registers the name. One name per agent under .${p.tld}; it never expires and is never resold.${price?.protectedBy ? ` ${labels[0]} is a domain: the buyer needs a verified email at ${price.protectedBy} on their Home.` : ''}` }
+          : parentOpen
+            ? { by: noun ? `${noun}’s agent` : 'an agent', rule: `Claimed from that agent’s Home in one signed operation. One name per agent under .${p.tld}; it never expires.${noun ? ` It reads as ${noun}’s name only while the agent’s own type record says so.` : ''}` }
+            : { by: 'whoever issues names under this root', rule: `Names under .${p.tld} are not open to claim.` };
+    return blank({ ...base, lineage, issuance, status: 'available', availability, price });
   }
 
   const agent = nz(target);
@@ -370,7 +485,7 @@ export async function nameViewLocal(ctx: Ctx, input: string): Promise<NameView> 
   const signals: NonNullable<NameView['signals']> = {
     named: agent ? { state: 'yes', detail: 'Registered, and it points at an agent.' } : { state: 'warn', detail: 'Registered, but it points at no agent.' },
     typed: typeCheck === null
-      ? { state: 'unknown', detail: p.legacy ? 'A legacy name is never type-checked.' : 'A type node names no agent; it holds scoped names.' }
+      ? { state: 'unknown', detail: p.legacy ? 'A legacy name is never type-checked.' : plain ? `The suffix of ${p.kind === 'subname' ? 'a subname' : `a .${p.tld} name`} names no type; what it is is the agent’s own type record${typeNoun ? ` (${typeNoun})` : ''}.` : 'A type node names no agent; it holds scoped names.' }
       : typeCheck.ok ? { state: 'yes', detail: `The agent declares itself ${typeNoun}, which is what .${tld} names.` } : { state: 'no', detail: typeCheck.detail ?? 'The suffix and the agent’s type record disagree.' },
     listed: listed === null ? { state: 'unknown', detail: 'The town’s registry could not be asked just now.' }
       : listed ? { state: 'yes', detail: 'Listed in the town’s registry.' } : { state: 'no', detail: 'Not listed in the town’s registry. A name does not need a listing.' },
@@ -380,19 +495,21 @@ export async function nameViewLocal(ctx: Ctx, input: string): Promise<NameView> 
   const open = !!sub && chain.open.has(sub);
   // Bought through the root's priced subregistry? Read what was paid and when — storage, never a log.
   let purchase: NameView['purchase'] = null;
-  const parentPricedAddr = nz(parentSub);
-  if (parentPricedAddr && chain.pricedSet.has(parentPricedAddr) && chain.coin) {
+  if (parentPricing) {
     const [paid, at] = await Promise.all([
-      chain.client.readContract({ address: parentPricedAddr, abi: pricedSubregistryAbi, functionName: 'paid', args: [node] }).catch(() => 0n),
-      chain.client.readContract({ address: parentPricedAddr, abi: pricedSubregistryAbi, functionName: 'paidAt', args: [node] }).catch(() => 0n),
+      chain.client.readContract({ address: parentPricing.subregistry, abi: pricedSubregistryAbi, functionName: 'paid', args: [node] }).catch(() => 0n),
+      chain.client.readContract({ address: parentPricing.subregistry, abi: pricedSubregistryAbi, functionName: 'paidAt', args: [node] }).catch(() => 0n),
     ]);
-    if ((paid as bigint) > 0n) purchase = { coins: coinsOf(paid as bigint, chain.coin.decimals), coin: chain.coin.symbol, at: Number(at) };
+    if ((paid as bigint) > 0n) purchase = { coins: unitsToCoins(paid as bigint, parentPricing.coin.decimals), coin: parentPricing.coin.symbol, at: Number(at) };
   }
+  const ownSub = await pricingOf(ctx, sub);
   return blank({
-    ...base, status: 'registered', agent, displayName: (records.displayName as string | undefined) ?? null, owner, ownerName, presented, presentsThis,
+    ...base, lineage, issuance, status: 'registered', agent,
+    // A subname or a place-root name is the kind its agent declares (its suffix names none).
+    ...(plain ? { kind: kindOfType(declared?.agentType) } : {}), displayName: (records.displayName as string | undefined) ?? null, owner, ownerName, presented, presentsThis,
     declared: declared ? { agentType: declared.agentType, noun: declared.agentType ? NOUN[declared.agentType] ?? null : null, serviceRole: declared.serviceRole, agentKind: declared.agentKind, agentSubtype: declared.agentSubtype } : null,
     typeCheck, records: recordRows(records), signals, banners,
-    can: capabilities({ name: p.normalized, tld, owner, ownerName, agent, presented, subregistry: sub, open, priced: !!sub && chain.pricedSet.has(sub), legacy: !!p.legacy }),
+    can: capabilities({ name: p.normalized, tld, owner, ownerName, agent, presented, subregistry: sub, open, priced: !!ownSub, legacy: !!p.legacy }),
     children: kids.rows, childCount: Number(childCount), details: details(records), purchase, estate, identity,
   });
 }
@@ -471,7 +588,7 @@ export async function addressView(ctx: Ctx, address: Address): Promise<AddressVi
   // Two keys of the deployment can name the same subregistry (a legacy alias); a name is listed once.
   const seen = new Set<string>();
   const held = heldNodes.map((x, i) => ({ onChain: heldNames[i] ?? '' })).filter((x) => x.onChain && !seen.has(x.onChain) && !!seen.add(x.onChain))
-    .map((x) => { const name = displayOf(x.onChain); const tld = x.onChain.split('.').pop() ?? ''; return { tld, name, presented: name === presented, kind: kindOfName(name) }; });
+    .map((x) => { const name = displayOf(x.onChain); let tld = ''; try { tld = parseAgentName(x.onChain).tld ?? ''; } catch { tld = ''; } return { tld, name, presented: name === presented, kind: kindOfName(name) }; });
   const isAccount = !!code && code !== '0x';
   // AN ACCOUNT ON ANOTHER CHAIN. "No account at this address on this chain" was read as "not an agent" — wrong for a person's
   // canonical id, which lives on her home chain while this chain's name points at her satellite. So every OTHER town's
@@ -568,16 +685,20 @@ export async function searchViewLocal(ctx: Ctx, query: string): Promise<SearchVi
   if (roots.some((r) => r.tld === q)) return { ...s, kind: 'root', tld: q };
   const bad = labelRefusal(q);
   if (bad) return { ...s, kind: 'invalid', ...bad };
-  const facts = await Promise.all(roots.map((r) => {
-    const node = namehash(`${q}.${r.tld}`) as Hex;
-    return Promise.all([chain.reg<boolean>('recordExists', [node]), chain.reg<Address>('owner', [node]), chain.reg<boolean>('isExpired', [node]), chain.ur<Address>('resolveName', [node])]);
-  }));
+  const [facts, pricings] = await Promise.all([
+    Promise.all(roots.map((r) => {
+      const node = nodeOfName(`${q}.${r.tld}`);
+      return Promise.all([chain.reg<boolean>('recordExists', [node]), chain.reg<Address>('owner', [node]), chain.reg<boolean>('isExpired', [node]), chain.ur<Address>('resolveName', [node])]);
+    })),
+    Promise.all(roots.map((r) => (r.priced ? pricingOf(ctx, r.subregistry) : Promise.resolve(null)))),
+  ]);
+  const prices = await Promise.all(pricings.map((pr) => (pr ? pr.priceOf(q) : Promise.resolve(null))));
   const rows: SearchRow[] = roots.map((r, i) => {
     const [exists, owner, expired, target] = facts[i]!;
     const status: SearchRow['status'] = exists ? 'registered' : nz(owner) && expired ? 'expired' : 'available';
-    let coins: number | null = null;
-    if (r.priced) { try { coins = priceOf(q, r.tld); } catch { coins = null; } }
-    const by = status === 'registered' ? '' : r.priced ? `${r.names ?? 'an agent'}’s agent could buy it from its Home${coins !== null ? ` for ${coins} ${chain.coin?.symbol ?? 'SHQ'}` : ''}` : r.open ? `${r.names ?? 'an agent'}’s agent could claim it, from its Home` : 'not open to claim';
+    const coins = prices[i] ?? null;
+    const coin = pricings[i]?.coin.symbol ?? chain.coin?.symbol ?? '';
+    const by = status === 'registered' ? '' : r.priced ? `${r.names ?? 'an agent'}’s agent could buy it from its Home${coins !== null ? ` for ${coins} ${coin} — or the person’s estate may pay` : ''}` : r.open ? `${r.names ?? 'an agent'}’s agent could claim it, from its Home` : 'not open to claim';
     return { name: `${q}.${r.tld}`, tld: r.tld, names: r.names, kind: r.kind, status, agent: exists ? nz(target) : null, by, coins };
   });
   return { ...s, kind: 'label', label: q, rows };
@@ -612,8 +733,8 @@ async function allLabels(ctx: Ctx): Promise<LabelHit[]> {
   if (hit) return (await hit.json()) as LabelHit[];
   const roots = (await rootViews(ctx)).filter((r) => !r.legacy);
   // One batched pass for the child lists, then the labels in chunks — never the whole town at once.
-  const childLists = await Promise.all(roots.map((r) => ctx.chain.reg<Hex[]>('childLabelhashes', [namehash(r.tld) as Hex]).catch(() => [] as Hex[])));
-  const wanted = roots.flatMap((r, i) => (childLists[i] ?? []).map((h) => ({ r, node: keccak256(concat([namehash(r.tld) as Hex, h])) as Hex })));
+  const childLists = await Promise.all(roots.map((r) => ctx.chain.reg<Hex[]>('childLabelhashes', [nodeOfName(r.tld)]).catch(() => [] as Hex[])));
+  const wanted = roots.flatMap((r, i) => (childLists[i] ?? []).map((h) => ({ r, node: keccak256(concat([nodeOfName(r.tld), h])) as Hex })));
   const all: LabelHit[] = [];
   for (let i = 0; i < wanted.length; i += LABEL_CHUNK) {
     const chunk = wanted.slice(i, i + LABEL_CHUNK);
@@ -690,7 +811,8 @@ const elsewhereBanner = (rows: ClaimedElsewhere[]): Banner => ({
 export async function nameView(ctx: Ctx, input: string): Promise<NameView> {
   if (!ctx.root) {
     const v = await nameViewLocal(ctx, input);
-    if ((v.status !== 'available' && v.status !== 'expired') || v.form !== 'canonical') return v;
+    // Any name, at any depth: a Home on another chain may have written it — or its parent — in that chain's table.
+    if ((v.status !== 'available' && v.status !== 'expired') || v.form === 'root') return v;
     const claimedElsewhere = await claimedElsewhereOf(ctx, v.name);
     const banners = claimedElsewhere?.length ? [elsewhereBanner(claimedElsewhere), ...v.banners] : claimedElsewhere === null ? [...v.banners, { tone: 'info' as const, title: 'The other towns could not be asked', body: 'Whether a Home on another chain has claimed this name in its own table could not be checked just now. This chain’s answer stands; the federation’s does not yet.' }] : v.banners;
     return { ...v, banners, claimedElsewhere };
@@ -715,7 +837,8 @@ export async function nameView(ctx: Ctx, input: string): Promise<NameView> {
       body: `A Home on ${town.town} wrote ${r.name} in this chain’s table${local.agent ? `, pointing at ${local.agent}` : ''}, which is not the root. On the root (${ctx.root.town}) the name is free: until this claim is carried there (spec 440 U3), another agent could take it on the root, and the root’s record is the one that counts.`,
     });
   }
-  const availability = r.status === 'available' && r.availability
+  // A root-level name is claimed at the root town; a subname is issued by its parent's owner wherever that owner's Home is.
+  const availability = r.status === 'available' && r.availability && (r.form === 'canonical' || r.form === 'untyped')
     ? { by: `an agent, at a Home on the ${ctx.root.town} town`, rule: `Names are rooted on ${ctx.root.town} (spec 440 §C): a claim made at a Home on this chain lands in this chain’s table only and is not the name. Until a Home here can claim into the root (wave U3), a root name is claimed at a Home on ${ctx.root.town}. There: ${r.availability.rule}` }
     : r.availability;
   return { ...r, availability, banners: [...banners, ...r.banners], local };
