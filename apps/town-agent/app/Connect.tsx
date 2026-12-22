@@ -114,10 +114,8 @@ const write = (c: Connection | null): void => {
  * by the Home, and the town verifies it like any other — there is no second way in, only a shorter walk to
  * the same one.
  *
- * WHAT IT COSTS, said plainly: on a deployment that turns this on, anybody who opens the page can become that
- * persona, and if the manifest lists that persona as an operator they can read the town's amounts. That is the
- * trade a demonstration makes. It is off unless the deployment names a persona (`DEMO_CONNECT`), and turning
- * it off is deleting that one line.
+ * The Worker offers this only in a visitor deployment with DEMO_CONNECT and no listed operators.
+ * A demo sign-in is public and can never be used to read operator amounts.
  */
 export async function connectAsDemo(home: string, handle: string): Promise<{ ok: true } | { ok: false; error: string }> {
   try {

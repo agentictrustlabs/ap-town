@@ -17,7 +17,7 @@ import { samplePulse, readPulse, type PulseSampleV1, type PulseEnv } from './pul
 import { recordDay, pulseRecordReadiness, contextAgents, type PulseRecordEnv } from './pulse-record';
 import { PERF_WINDOWS, operatorAuthorized, readPerformance, stepMsOf, type InfraRowV1, type PerfWindow } from './pulse-perf';
 import { descriptorResponse, registry } from './registry';
-import { readAsOperator, verifyHomeToken } from './steward';
+import { demoVisitorHandle, readAsOperator, verifyHomeToken } from './steward';
 import { PENDING_KEY, SESSION_KEY, SIGNED_OUT_KEY } from '../app/session-keys';
 import { cardContentDigest } from '@agenticprimitives/agent-profile/a2a';
 import faithchainRelease from '../released/faithchain-card.json';
@@ -39,6 +39,7 @@ interface Env {
   /** Spec 437 I7 — a DEMO DOOR: the persona handle this deployment offers as a one-click sign-in on the front
    *  page, issued by the estate's own Home. Absent ⇒ no demo door, which is the default and the right one for a
    *  deployment with real people on it: whoever opens the page can become that persona. */
+  TOWN_DEPLOYMENT?: string;
   DEMO_CONNECT?: string;
   ESTATE_HEARTBEAT_TOKENS?: string;
   /** The town's store: its estates, their heartbeat tokens and its descriptor, written at runtime (registry.ts). */
@@ -462,6 +463,8 @@ async function runPassVia(env: Env, which: string, authorization: string | null)
 const PUBLIC_API = new Set(['/health', '/home-for', '/town']);
 
 export async function api(path: string, url: URL, env: Env, town: TownManifest, selfHost: string, origin: string, authorization: string | null = null, method = 'GET', probe: Probe = fetchProbe): Promise<Response> {
+  // A stale handle alone must never re-enable a demo session on a production Worker.
+  const visitorHandle = env.TOWN_DEPLOYMENT === 'development' ? env.DEMO_CONNECT : undefined;
   if (path === '/pulse/pass') return method === 'POST' ? runPassVia(env, url.searchParams.get('which') ?? 'status', authorization) : json({ error: 'POST, with the town ops token' }, 405);
   // RECORD THE DAY NOW (spec 436 §5.5 T2). The sampler does this once an hour; an operator may ask for it, which
   // is how the wires get proven the moment they are minted rather than at the top of the next hour. It writes
@@ -485,7 +488,7 @@ export async function api(path: string, url: URL, env: Env, town: TownManifest, 
   // (429 D2). What it protects is this deployment's own operational read, not anybody's Home or record.
   if (!PUBLIC_API.has(path) && path !== '/pulse/pass' && path !== '/pulse/record') {
     const byToken = operatorAuthorized(env.TOWN_OPS_TOKEN, authorization);
-    const who = byToken ? null : await verifyHomeToken(town, authorization).catch(() => null);
+    const who = byToken ? null : await verifyHomeToken(town, authorization, fetch, Date.now(), visitorHandle).catch(() => null);
     if (!byToken && !who?.ok) {
       return json({ ok: false, error: 'connect', detail: who && !who.ok ? who.reason : 'this town answers its own people — connect at your Home, and this reads' }, 401, { 'cache-control': 'private, no-store' });
     }
@@ -582,7 +585,7 @@ export async function api(path: string, url: URL, env: Env, town: TownManifest, 
   // credentials live only in the MCP, and this Worker could not print one if it tried.
   if (path === '/config') return json(await infraConfigFrom(env, url.searchParams.get('owner') ?? undefined), 200, { 'cache-control': 'public, max-age=60' });
   if (path === '/town') {
-    const [services, names] = await Promise.all([serviceViews(town, fetchProbe, selfHost), ask<unknown>(env.NAMING, 'https://naming/api/town')]);
+    const [services, names] = await Promise.all([serviceViews(town, probe, selfHost), ask<unknown>(env.NAMING, 'https://naming/api/town')]);
     // WHO ANSWERS FOR EACH CONTEXT (spec 436 §5.5): the town's agent and each estate's, by name and by card.
     // The portal shows the door it would send a question to, which is the only honest way to show the Ask.
     const agents = contextAgentViews(town, contextAgents(env as PulseRecordEnv), env.CONTEXT_AGENT_ZONE);
@@ -594,7 +597,7 @@ export async function api(path: string, url: URL, env: Env, town: TownManifest, 
     const residents = read ? Object.fromEntries(town.estates.map((e) => [e.id, { ...estateRoster(read.rows, town, e.id), read: read.rows.length, truncated: read.truncated }])) : null;
     // The demo door's PERSONA is public (the front page offers it); nothing secret is involved — the Home
     // issues the token and the town verifies it like any other.
-    const demo = (env.DEMO_CONNECT ?? '').trim();
+    const demo = demoVisitorHandle(town, visitorHandle);
     return json({ ...townSummary(town), services, names, agents, residents, card: `${origin}/.well-known/agent-card.json`, ...(demo ? { demoConnect: demo } : {}) }, 200, { 'cache-control': 'public, max-age=30' });
   }
   if (path === '/services') return json(await serviceViews(town, fetchProbe, selfHost));

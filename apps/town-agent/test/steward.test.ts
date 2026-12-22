@@ -1,9 +1,10 @@
 // THE OPERATOR READ WITHOUT A SHARED SECRET — spec 437 I7. These are the four links of the chain, each one
 // tested by breaking it: a token this town should not believe must not open the amounts, and the reason must
 // say which link failed, because "unauthorized" teaches nobody anything.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { api } from '../worker/index';
 import type { TownManifest } from '@ap-town/town-model';
-import { allowedIssuers, declaredOperators, readAsOperator } from '../worker/steward';
+import { allowedIssuers, declaredOperators, readAsOperator, verifyHomeToken } from '../worker/steward';
 
 const HOME = 'https://home.example';
 const OPERATOR = '0xAbC0000000000000000000000000000000000001';
@@ -39,6 +40,50 @@ describe('reading the operator view as a connected person (spec 437 I7)', () => 
   it('a listed operator, signed in at a declared Home, reads', async () => {
     const r = await readAsOperator(town, `Bearer ${await token({})}`, jwks());
     expect(r).toMatchObject({ ok: true, agent: OPERATOR.toLowerCase(), name: 'Rich', issuer: HOME });
+  });
+
+  it('an otherwise valid Home sign-in cannot read operator detail when the list is empty or absent', async () => {
+    const signed = await token({ aud: 'town-app' });
+    for (const operators of [[], undefined]) {
+      const closed = { ...town, operators } as TownManifest;
+      expect(await verifyHomeToken(closed, signed, jwks())).toMatchObject({ ok: true });
+      expect(await readAsOperator(closed, signed, jwks())).toMatchObject({ ok: false });
+    }
+  });
+
+  it('checks deployment mode before accepting a signed visitor session on a protected route', async () => {
+    vi.stubGlobal('fetch', jwks());
+    try {
+      const site = new URL('https://town.example/api/services');
+      const credentials = await token({ aud: 'demo-web', made_by: 'demo-persona' });
+      const check = async (mode?: string) => {
+        const env = { TOWN: town.town, PUBLIC_ORIGIN: site.origin, ASSETS: { fetch: jwks() },
+          DEMO_CONNECT: 'visitor', TOWN_DEPLOYMENT: mode };
+        const result = await api('/services', site, env, { ...town, operators: [] }, site.host, site.origin, credentials);
+        return result.status;
+      };
+      expect(await check()).toBe(401);
+      expect(await check('production')).toBe(401);
+      expect(await check('development')).toBe(200);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps signed demo identities out of the operator view even if their address is listed (spec 458)', async () => {
+    const visitors = { ...town, operators: [] };
+    for (const claims of [
+      { made_by: 'demo-persona', aud: 'town-app' },
+      { aud: 'demo-web' },
+      { aud: ['town-app', 'demo-web'] },
+    ]) {
+      const signed = await token(claims);
+      expect(await readAsOperator(town, signed, jwks())).toMatchObject({ ok: false });
+      expect(await verifyHomeToken(visitors, signed, jwks())).toMatchObject({ ok: false });
+      expect(await verifyHomeToken(visitors, signed, jwks(), Date.now(), '   ')).toMatchObject({ ok: false });
+      expect(await verifyHomeToken(visitors, signed, jwks(), Date.now(), 'visitor')).toMatchObject({ ok: true });
+      expect(await verifyHomeToken(town, signed, jwks(), Date.now(), 'visitor')).toMatchObject({ ok: false });
+    }
   });
 
   it('breaks the chain one link at a time, and says which', async () => {

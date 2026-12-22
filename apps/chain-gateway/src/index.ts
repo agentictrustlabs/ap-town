@@ -11,18 +11,14 @@ import { answerPaymaster, isPaymasterMethod, paymasterConfig, RefusedError, type
 export { RateLimiter } from './ratelimit';
 export { ChainOpsDO } from './ops-do';
 export type { ChainGatewayOpsSummaryV1 } from './ops';
-// ORIGIN_CLIENT_ID / ORIGIN_CLIENT_SECRET are secrets (`wrangler secret put`), never vars. They are what
-// this gateway presents TO its origin. TOKENS answers "may this caller use the chain"; this pair answers
-// "is this request really from the gateway". Without it, publishing the origin on a hostname makes the
-// token check decorative — anyone who learns the hostname skips the allow-list, the gas cap and the rate
-// limiter and talks to the node directly. On a free-gas chain that is an invitation to bloat the state,
-// not just a read leak. Unset is allowed: a VNet-private origin needs no second factor, and an estate
-// whose origin is fronted by Cloudflare Access sets the pair and nothing else changes.
-// CHAIN (optional) is a Workers VPC service binding: the chain's RPC on a server reached through a Cloudflare
-// Tunnel, with no hostname published and no port opened. When it is bound, every forward goes through it; ORIGIN
-// is still the URL sent (the service routes by its own host and port, not the URL's) and still scopes the read
-// cache, so name it after the chain, e.g. http://<town>-chain-rpc/. Unbound, ORIGIN is fetched as before.
-interface Env extends PaymasterEnv { TOKENS: KVNamespace; RATE: DurableObjectNamespace; OPS?: DurableObjectNamespace; ORIGIN: string; CHAIN?: { fetch: typeof fetch }; ESTIMATE_GAS_CAP?: string; ORIGIN_CLIENT_ID?: string; ORIGIN_CLIENT_SECRET?: string; TOWN_OPS_TOKEN?: string; CHAIN_GENERATION?: string;
+interface OriginEnv {
+  CHAIN?: { fetch: typeof fetch };
+  ORIGIN: string;
+  ORIGIN_AUTH?: string;
+  ORIGIN_CLIENT_ID?: string;
+  ORIGIN_CLIENT_SECRET?: string;
+}
+interface Env extends PaymasterEnv, OriginEnv { TOKENS: KVNamespace; RATE: DurableObjectNamespace; OPS?: DurableObjectNamespace; ESTIMATE_GAS_CAP?: string; TOWN_OPS_TOKEN?: string; CHAIN_GENERATION?: string;
   /** Contracts anyone may send transactions to without a token (comma-separated). Unset: token-only. */
   PUBLIC_TO?: string; PUBLIC_READ_RPS?: string; PUBLIC_WRITE_RPS?: string;
   /** The paymaster's on-chain `verifyingSigner` (optional): when set, the AKCS key must be that address or nothing is signed. */
@@ -32,16 +28,39 @@ interface TokenRecord { app: string; readRps: number; writeRps: number; estate?:
 const err = (id: unknown, code: number, message: string, status = 200) =>
   new Response(JSON.stringify({ jsonrpc: '2.0', id: id ?? null, error: { code, message } }), { status, headers: { 'content-type': 'application/json' } });
 const sha256 = async (s: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('');
-// Cloudflare Access service-token header names — also ordinary headers, so an origin fronted some other
-// way (nginx, say) can check the same pair without Access being involved.
-export const originHeaders = (env: Pick<Env, 'ORIGIN_CLIENT_ID' | 'ORIGIN_CLIENT_SECRET'>): Record<string, string> => {
-  const h: Record<string, string> = { 'content-type': 'application/json' };
-  if (env.ORIGIN_CLIENT_ID && env.ORIGIN_CLIENT_SECRET) { h['CF-Access-Client-Id'] = env.ORIGIN_CLIENT_ID; h['CF-Access-Client-Secret'] = env.ORIGIN_CLIENT_SECRET; }
-  return h;
+// Core 448 §P. Only the configured gateway presents the service token. The hosting operator
+// must separately enforce Service Auth and prevent direct access to the node.
+export const originHeaders = (env: OriginEnv): Record<string, string> | null => {
+  let url: URL;
+  try { url = new URL(env.ORIGIN); } catch { return null; }
+  if (env.ORIGIN !== url.origin && env.ORIGIN !== url.origin + '/') return null;
+  const { ORIGIN_CLIENT_ID: id, ORIGIN_CLIENT_SECRET: secret } = env;
+  // Direct VPC bindings use the private service, with no fallback to public fetch.
+  if (env.CHAIN && !env.ORIGIN_AUTH && !id && !secret && url.protocol === 'http:') {
+    return { 'content-type': 'application/json' };
+  }
+  if (env.ORIGIN_AUTH === 'loopback' && url.protocol === 'http:' &&
+      ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) && id === undefined && secret === undefined) {
+    return { 'content-type': 'application/json' };
+  }
+  if (env.ORIGIN_AUTH !== 'cloudflare-access' || url.protocol !== 'https:' ||
+      /^(?:127\.|\[::1\]$)|(?:^|\.)localhost\.?$/.test(url.hostname) ||
+      typeof id !== 'string' || typeof secret !== 'string' || !/^[!-~]+$/.test(id) || !/^[!-~]+$/.test(secret)) return null;
+  return { 'content-type': 'application/json', 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret };
+};
+const forward = async (env: Env, headers: Record<string, string>, body: unknown): Promise<Response> => {
+  const failed = () => err(null, -32603, 'RPC origin unavailable', 502);
+  try {
+    // Workers can forward sensitive headers to another host when following a redirect.
+    const res = await upstream(env)(env.ORIGIN, { method: 'POST', redirect: 'manual', headers, body: JSON.stringify(body) });
+    if (res.status !== 200 || !/^application\/json(?:\s*;|$)/i.test(res.headers.get('content-type') ?? '')) {
+      await res.body?.cancel();
+      return failed();
+    }
+    return new Response(res.body, { headers: { 'content-type': 'application/json' } });
+  } catch { return failed(); }
 };
 export const upstream = (env: Pick<Env, 'CHAIN'>): typeof fetch => (env.CHAIN ? env.CHAIN.fetch.bind(env.CHAIN) : fetch);
-const forward = (env: Env, body: unknown) => upstream(env)(env.ORIGIN, { method: 'POST', headers: originHeaders(env), body: JSON.stringify(body) })
-  .then(u => new Response(u.body, { status: u.status, headers: { 'content-type': 'application/json' } }));
 
 /** The one place samples leave the request path: fire-and-forget into the rollup object; a missing binding records nothing (said on /ops/summary). */
 const record = (env: Env, ctx: ExecutionContext, samples: Sample[]): void => {
@@ -136,13 +155,16 @@ export default withRedaction({
       const res = await env.OPS.get(env.OPS.idFromName('ops')).fetch(`https://ops/summary?${q}`);
       return new Response(res.body, { status: res.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...cors } });
     }
-    if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/healthz')) return Response.json({ ok: true, service: 'chain-gateway', ops: !!env.OPS }, { headers: cors });
+    const headers = originHeaders(env);
+    if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/healthz')) {
+      return Response.json({ ok: !!headers, service: 'chain-gateway', ops: !!env.OPS }, { status: headers ? 200 : 503, headers: cors });
+    }
 
     let rec: TokenRecord | null = null;
     let calls: Rpc[] | null = null;
     const run = async (): Promise<Response> => {
       if (req.method !== 'POST') return new Response('POST JSON-RPC only', { status: 405 });
-      if (!env.ORIGIN) return err(null, -32603, 'gateway misconfigured: ORIGIN unset', 500);
+      if (!headers) return err(null, -32603, 'RPC gateway unavailable', 503);
       // Auth: Bearer header (header-capable clients) OR ?k=<token> in the URL (header-less clients —
       // a viem RPC client in the browser, forge). A token baked into a browser bundle is issued with
       // writeRps 0, so it can only read.
@@ -180,7 +202,7 @@ export default withRedaction({
           const hit = await caches.default.match(key);
           if (hit) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'cacheHit', gasCapInjected })]); const j = await hit.json() as { result?: unknown }; return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: j.result }), { headers: { 'content-type': 'application/json', 'x-cache': 'HIT' } }); }
           const t0 = Date.now();
-          const res = await forward(env, body); const j = await res.clone().json() as { error?: unknown; result?: unknown };
+          const res = await forward(env, headers, body); const j = await res.clone().json() as { error?: unknown; result?: unknown };
           record(env, ctx, [sampleOf(rec, calls, { outcome: res.ok && !j.error ? 'forwarded' : 'upstreamError', upstreamMs: Date.now() - t0, gasCapInjected })]);
           // Never cache an error OR a null/absent result — a pending tx's receipt/getBlock returns
           // null, and caching it would mask the real value for the whole TTL (starves receipt polls).
@@ -189,7 +211,7 @@ export default withRedaction({
         }
       }
       const t0 = Date.now();
-      const res = await forward(env, body);
+      const res = await forward(env, headers, body);
       // The chain's head, read off any eth_blockNumber that passes — the Pulse's block rate without a poller of its own.
       if (!Array.isArray(body) && body.method === 'eth_blockNumber' && env.OPS) {
         const j = await res.clone().json().catch(() => null) as { result?: unknown } | null;

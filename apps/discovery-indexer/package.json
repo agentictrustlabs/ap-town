@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "@ap-town/discovery-indexer",
   "version": "0.0.1-alpha.16",
   "private": true,
@@ -7,10 +9,10 @@
   "scripts": {
     "index": "tsx src/main.ts",
     "load-ontology": "tsx src/load-ontology.ts",
-    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: this app has no default environment (the Base Sepolia town is retired); set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec wrangler deploy --env \"$WRANGLER_ENV\" \"$@\"' --",
+    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: this app has no default environment (the Base Sepolia town is retired); set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec node ../../scripts/wrangler-deploy.mjs --env \"$WRANGLER_ENV\" \"$@\"' --",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
-    "deploy:faithnet": "wrangler deploy --env faithnet",
+    "deploy:faithnet": "node ../../scripts/wrangler-deploy.mjs --env faithnet",
     "index:faithnet": "CHAIN_ID=34348 TLDS=me,org,team,svc,workspace,treasury,registry,church,circle DISCOVERY_REGISTRY_ID=urn:ap:registry:faithnet-agents NAME_REGISTRY=0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC RESOLVER=0x56B6FBe849356a1D89d024DcA8abf74BF828bF4f NAME_RESOLVER=0x27e993A42E055C52F8fa193883e4fBE08941bE4A PROFILE_RESOLVER=0xc86d67D5ef2ed185e26a5f97f63e506CdA4e45C1 RELATIONSHIP=0xa5556Adc4202c1d2dC826a66dBCDad3c50E11BB5 ATTESTATION_REGISTRY=0xE135d506b9A9B62e0B5D4F682212c7224aa6566F REGISTRY= tsx src/main.ts",
     "load-ontology:faithnet": "tsx src/load-ontology.ts",
     "rebuild-custody": "tsx scripts/rebuild-custody.ts"

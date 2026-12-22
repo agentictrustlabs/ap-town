@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "@ap-town/naming",
   "version": "0.0.1",
   "private": true,
@@ -9,7 +11,7 @@
     "build": "tsc -p tsconfig.json && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "deploy:faithnet": "pnpm build && wrangler deploy --env faithnet"
+    "deploy:faithnet": "pnpm build && node ../../scripts/wrangler-deploy.mjs --env faithnet"
   },
   "dependencies": {
     "@ap-town/redact": "workspace:*",

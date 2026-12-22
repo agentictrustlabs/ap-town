@@ -1,4 +1,6 @@
 {
+  "x-project-steward": "Agentic Primitives Foundation",
+  "license": "MIT",
   "name": "@ap-town/chain-gateway",
   "version": "0.0.1",
   "private": true,
@@ -6,7 +8,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec wrangler deploy --env \"$WRANGLER_ENV\" \"$@\"' --",
+    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec node ../../scripts/wrangler-deploy.mjs --env \"$WRANGLER_ENV\" \"$@\"' --",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },

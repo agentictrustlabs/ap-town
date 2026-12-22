@@ -1,5 +1,14 @@
 # ap-town
 
+> **Private release candidate.** Use `pnpm install --frozen-lockfile --ignore-scripts`.
+> The developer kit declares an optional evaluation peer. Leave it uninstalled. This checkout
+> requires no private evaluator and excludes its CLI commands. Keep the candidate off public
+> registries and live networks pending release review and operator configuration.
+
+> The **[Agentic Primitives Foundation](GOVERNANCE.md)** stewards this project.
+> Original software is available under the [MIT License](LICENSE).
+> See [third-party notices](THIRD_PARTY_NOTICES.md), [contributing](CONTRIBUTING.md) [security](SECURITY.md) and [corrections](PUBLICATION.md).
+
 **The services a chain's estates share.** A town is one chain, every estate on it, and the services they all use:
 the registry and the public graph, naming, chain access, inference, the town's own MCP, and the portal that shows the
 town. Nothing in a town grants anything — a name resolves, a registry lists, the graph holds what the chain can prove —
@@ -8,7 +17,7 @@ scales on [agenticprimitives.dev](https://agenticprimitives.dev/architecture/sca
 
 | Scale | Repository |
 | --- | --- |
-| Substrate | [`agentic-primitives`](https://github.com/agentictrustlabs/agentic-primitives) — the published packages, contracts and Developer Kit (source monorepo is private) |
+| Substrate | [`agentic-primitives`](https://github.com/agentictrustlabs/agentic-primitives) — the published packages, contracts and Developer Kit |
 | Estate | [`ap-home`](https://github.com/agentictrustlabs/ap-home) — the Home, the agent runtime, the vault; one estate per deployment |
 | **Town** | **`ap-town`** — this repository |
 | Federation | [`ap-federation`](https://github.com/agentictrustlabs/ap-federation) — live: neutral ground, the doors between towns, the issuers' rows, the personal-agent client |
@@ -106,6 +115,10 @@ The rules every town's naming service enforces ([spec 430](specs/430-the-towns-n
 | `specs/` | the charter (429), the naming service (430), paid names (431), the model gateway, governance, the four contexts and the Pulse (434–437) |
 
 ## Commands
+
+The Worker checks run offline with Python 3.11+ (`python3` with standard-library `tomllib`).
+Use `pnpm check:workers` to verify the configuration before a release. See [DEPLOYER.md](DEPLOYER.md)
+for the operator checks required before connecting to a live environment.
 
 ```
 pnpm install --frozen-lockfile

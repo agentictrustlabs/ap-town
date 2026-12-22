@@ -9,11 +9,12 @@
 set -euo pipefail
 ENV_NAME="${1:?usage: set-cloudflare-secrets.sh <env> <app-dir>}"
 APP_DIR="${2:?usage: set-cloudflare-secrets.sh <env> <app-dir>}"
+(cd "$APP_DIR" && node ../../scripts/check-worker.mjs --secrets "$ENV_NAME")
 FILE="$APP_DIR/.secrets.$ENV_NAME"
 [ -f "$FILE" ] || { echo "no $FILE — nothing to set" >&2; exit 2; }
 while IFS='=' read -r name value; do
   [ -z "$name" ] && continue
   case "$name" in \#*) continue ;; esac
-  printf '%s' "$value" | (cd "$APP_DIR" && pnpm exec wrangler secret put "$name" --env "$ENV_NAME") >/dev/null
+  printf '%s' "$value" | (cd "$APP_DIR" && pnpm exec wrangler secret put "$name" --config wrangler.toml --env "$ENV_NAME") >/dev/null
   echo "set $name for $ENV_NAME ($APP_DIR)"
 done < "$FILE"
