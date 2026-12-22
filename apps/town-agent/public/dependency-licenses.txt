@@ -1,6 +1,6 @@
 ap-town | Software licenses
 
-Dependency lock SHA-256 1979add8c803642e75609da77c0d7f248b6ff3b0a6c2c257686dcd1adb76db95
+Dependency lock SHA-256 70188240d1d591792e3367978f0b93a4e793ffe9e6a975ace4fca9bdebd1aa44
 
 This appendix includes notices from installed production dependencies. Some components are server-only or optional.
 
