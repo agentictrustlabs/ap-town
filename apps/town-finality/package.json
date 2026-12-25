@@ -1,0 +1,29 @@
+{
+  "name": "@ap-town/town-finality",
+  "version": "0.0.1",
+  "private": true,
+  "description": "town-finality — the town chain's verified finality reader. The town's Besu QBFT node does not serve the `finalized` block tag, so this Worker checks the QBFT commit seals of every block itself, from an operator-pinned profile and checkpoint, and answers `verifiedHead()`. Ported from ap-federation's Commons reader with the profile as data. It signs nothing and holds no key.",
+  "type": "module",
+  "exports": {
+    "./adapter": "./src/adapter.ts",
+    "./qbft": "./src/qbft.ts"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec wrangler deploy --env \"$WRANGLER_ENV\" \"$@\"' --",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "replay": "tsx scripts/replay.mts"
+  },
+  "dependencies": {
+    "viem": "2.52.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260605.1",
+    "@types/node": "22.19.19",
+    "tsx": "4.22.4",
+    "typescript": "5.7.3",
+    "vitest": "4.1.8",
+    "wrangler": "4.93.0"
+  }
+}
