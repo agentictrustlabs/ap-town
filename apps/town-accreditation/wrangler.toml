@@ -1,0 +1,55 @@
+# town-accreditation — the town's accreditation resolver (spec 465 §6.2.2, spec 461 §4.3).
+#
+# The BARE name below is for `wrangler dev` only. `pnpm run deploy` refuses without `WRANGLER_ENV=<env>`.
+# No env is declared yet: a town gets its `[env.<town>]` block when its operator has the pins below, and that
+# first deploy is a change on shared ground the owner approves (spec 465 §6.2.4 row 7).
+#
+# Bindings are per-env on purpose (wrangler does not inherit vars / DO bindings / services into envs):
+#   DECISIONS               — AccreditationDecisions Durable Object: one kept decision per question (a cache)
+#   ACCREDITATION_CHAINS    — var, JSON: the chains the walk may read and their contracts (see README)
+#   ACCREDITATION_ROOTS     — var, JSON: the root documents this town answers for, each with its pinned digest
+#   ACCREDITATION_DOCUMENTS — var, JSON: where link documents are fetched ({chainId}, {uid} in the path)
+#   ACCREDITOR_STATUS       — var, JSON: each accreditor's status origin and signed status key facet
+#   RPC_URL                 — SECRET: the town chain's reader, with this Worker's own read-only app token
+#                             (apps/chain-gateway/README.md; `wrangler secret put RPC_URL --env <env>`)
+#   TOWN_FINALITY           — service binding to the town's `town-finality` Worker: the verified final block
+#   a second chain          — its own secret (named by that chain's `rpc`) and its own finality binding (named by
+#                             that chain's `finality`)
+# No key, no signer, no key-service binding: this service signs nothing.
+name = "town-accreditation"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+# A link document or a status list may be published by a Worker in this account (an estate's Home): fetches leave as
+# if from the internet, so that address answers instead of error 1042.
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+workers_dev = false
+
+[[durable_objects.bindings]]
+name = "DECISIONS"
+class_name = "AccreditationDecisions"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AccreditationDecisions"]
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────────
+# A town's env, when its pins exist (values are public; RPC_URL is the only secret):
+#
+# [env.<town>]
+# name = "<town>-accreditation"
+# workers_dev = false
+# [[env.<town>.routes]]
+# pattern = "accreditation.<town host>"
+# custom_domain = true
+# [env.<town>.vars]
+# ACCREDITATION_CHAINS = '[{"chainId":<id>,"deploymentEpoch":"ep_…","rpc":"RPC_URL","finality":"TOWN_FINALITY","attestationRegistry":"0x…","agentProfileResolver":"0x…","maxFinalizedAgeSeconds":300}]'
+# ACCREDITATION_ROOTS = '[{"digest":"0x…","document":{…RootAuthorizationV1…}}]'
+# ACCREDITATION_DOCUMENTS = '["https://<town host>/accreditations/{chainId}/{uid}.json"]'
+# ACCREDITOR_STATUS = '{"eip155:<id>:0x…":{"origin":"https://<host>","signer":{…signed key facet…}}}'
+# [[env.<town>.services]]
+# binding = "TOWN_FINALITY"
+# service = "<town>-finality"
+# [[env.<town>.durable_objects.bindings]]
+# name = "DECISIONS"
+# class_name = "AccreditationDecisions"
+# ─────────────────────────────────────────────────────────────────────────────────────────────────

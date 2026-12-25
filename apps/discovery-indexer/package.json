@@ -27,7 +27,7 @@
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/registry-kit": "0.0.0-alpha.31",
     "@agenticprimitives/types": "1.0.0-alpha.50",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.47",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.50",
     "@ap-town/kb": "workspace:*",
     "@ap-town/redact": "workspace:*",
     "@ap-town/town-model": "workspace:*",

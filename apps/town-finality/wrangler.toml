@@ -1,0 +1,38 @@
+# town-finality — the town chain's verified finality reader (QBFT commit seals checked here; see src/qbft.ts).
+#
+# The BARE name below is for `wrangler dev` only. `pnpm run deploy` refuses without `WRANGLER_ENV=<env>`.
+# No env is declared yet: a town gets its `[env.<town>]` block when its operator has replayed the chain and has the
+# profile below. That first deploy is a change on shared ground the owner approves.
+#
+#   CONTINUITY       — TownCheckpoint Durable Object: the verified head's high-water mark (progress, not a record)
+#   FINALITY_PROFILE — var, JSON: the pinned QbftProfile (README: what each field is and where it is found)
+#   RPC_URL          — SECRET: the town chain's reader with this Worker's own read-only app token
+#   cron             — every two minutes, so the head is current before a caller asks
+# No key, no signer: this service signs nothing and sends no transaction.
+name = "town-finality"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+workers_dev = false
+
+[[durable_objects.bindings]]
+name = "CONTINUITY"
+class_name = "TownCheckpoint"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TownCheckpoint"]
+
+# [env.<town>]
+# name = "<town>-finality"
+# workers_dev = false
+# [[env.<town>.routes]]
+# pattern = "finality.<town host>"
+# custom_domain = true
+# [env.<town>.vars]
+# FINALITY_PROFILE = '{"finality":"besu-qbft-v1","chainId":<id>,"genesisHash":"0x…","deploymentEpoch":"ep_…","validatorSetDigest":"0x…","validatorCount":<n>,"firstExcludedHeight":30000,"maxAgeMs":300000,"checkpoint":{"height":<n>,"hash":"0x…","stateRoot":"0x…","timestamp":<s>}}'
+# [[env.<town>.durable_objects.bindings]]
+# name = "CONTINUITY"
+# class_name = "TownCheckpoint"
+# [env.<town>.triggers]
+# crons = ["*/2 * * * *"]

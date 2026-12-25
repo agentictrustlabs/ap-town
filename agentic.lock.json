@@ -24,9 +24,11 @@
     "@agenticprimitives/model-gateway": "0.0.0-alpha.24",
     "@agenticprimitives/orchestration-anthropic": "0.0.0-alpha.16",
     "@agenticprimitives/orchestration-openai-compat": "0.0.0-alpha.17",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.47",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.50",
     "@agenticprimitives/chain-state": "0.0.0-alpha.6",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8"
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
+    "@agenticprimitives/issuer-trust": "0.0.0-alpha.2",
+    "@agenticprimitives/attestations": "0.0.0-alpha.49"
   },
   "rules": {
     "coordination-vs-orchestration": "sha256:f2754939240133643e020043fac5b7e97b2ca250e0824771d19ca578976defd6",
