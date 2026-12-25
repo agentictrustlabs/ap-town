@@ -36,8 +36,18 @@ export class CheckpointHolder {
           load: () => this.storage.get<Checkpoint>('head'),
           save: (p) => this.storage.put('head', p),
         }, this.clock);
-      } catch { return null; } // no diagnostics: an error may describe the request
+      } catch (e) {
+        // Keep only a fixed word: an error's text may describe the request or carry the reader address.
+        const word = e instanceof Error && /^[a-z][a-z0-9_]{2,47}$/.test(e.message) ? e.message : 'error';
+        await this.storage.put('last-refusal', { word, at: this.clock() }).catch(() => undefined);
+        return null;
+      }
     });
+  }
+  /** For operators: the stored point's height and the last refusal word. Public values only. */
+  async status(): Promise<{ height: number | null; refusal: { word: string; at: number } | null }> {
+    const head = await this.storage.get<Checkpoint>('head');
+    return { height: head?.height ?? null, refusal: (await this.storage.get<{ word: string; at: number }>('last-refusal')) ?? null };
   }
   sameLiveHead(point: Checkpoint): Promise<boolean> {
     return this.#alone(async () => {
@@ -56,6 +66,7 @@ export class TownCheckpoint {
     try {
       const path = new URL(request.url).pathname;
       if (path === '/verified-head') return Response.json(await this.#get().verifiedHead());
+      if (path === '/status') return Response.json(await this.#get().status());
       if (path === '/same-live-head') return Response.json(await this.#get().sameLiveHead((await request.json()) as Checkpoint));
       return new Response(null, { status: 404 });
     } catch {
