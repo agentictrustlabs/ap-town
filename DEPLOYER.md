@@ -15,7 +15,7 @@ migration tags exactly as they were (spec 429 D5).
 | `apps/chain-gateway` | faithnet | `faithchain-rpc-gateway` | **ap-town** | 2026-10-05 | ap-home `apps/rpc-gateway` |
 | `apps/town-agent` | faithnet | `faithchain-town-agent` (`town.faithnet.io` — the portal, its API, the agent) | **ap-town** | 2026-10-05 | new |
 | `apps/naming` | faithnet | `faithchain-naming` (`names.faithnet.io`) | **ap-town** | 2026-10-05 | new |
-| `apps/town-finality` | — | not deployed: no env declared until a town's finality profile is pinned (`apps/town-finality/README.md`) | **ap-town** | | new |
+| `apps/town-finality` | fr-town-2 | `fr-town-2-finality` (`fr-town-2-finality.richardpedersen3.workers.dev`) | **ap-town** | 2026-12-25 | new |
 | `apps/town-accreditation` | — | not deployed: no env declared until a town's roots, documents and accreditor pins exist (`apps/town-accreditation/README.md`) | **ap-town** | | new |
 | `apps/registry`, `discovery-mcp`, `discovery-indexer` | default (Base Sepolia demo town) | — | **retired 2026-12-19** (Workers `demo-discovery-a2a`, `-mcp`, `-indexer` deleted; these apps have no default environment) | | |
 

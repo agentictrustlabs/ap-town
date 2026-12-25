@@ -26,11 +26,15 @@ export default class TownFinalityReader extends WorkerEntrypoint<Env> implements
   override async scheduled(): Promise<void> { await this.verifiedHead(); }
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (url.search || (url.pathname !== '/v1/head' && url.pathname !== '/v1/profile')) return Response.json({ error: 'not_found' }, { status: 404, headers });
+    if (url.search || (url.pathname !== '/v1/head' && url.pathname !== '/v1/profile' && url.pathname !== '/v1/status')) return Response.json({ error: 'not_found' }, { status: 404, headers });
     if (request.method !== 'GET') return Response.json({ error: 'method_not_allowed' }, { status: 405, headers: { ...headers, allow: 'GET' } });
     if (url.pathname === '/v1/profile') {
       // The pins, for anyone to compare with their own replay. All public.
       try { return Response.json({ profile: profileOf(this.env) }, { headers }); } catch { return Response.json({ profile: null }, { status: 503, headers }); }
+    }
+    if (url.pathname === '/v1/status') {
+      // The stored height and the last refusal word, so an operator can tell "catching up" from "refusing".
+      try { return Response.json({ status: await this.#ask('/status') }, { headers }); } catch { return Response.json({ status: null }, { status: 503, headers }); }
     }
     const head = await this.verifiedHead();
     return Response.json({ head }, { status: head ? 200 : 503, headers: head ? headers : { ...headers, 'retry-after': '10' } });

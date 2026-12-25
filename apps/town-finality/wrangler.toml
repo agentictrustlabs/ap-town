@@ -36,3 +36,14 @@ new_sqlite_classes = ["TownCheckpoint"]
 # class_name = "TownCheckpoint"
 # [env.<town>.triggers]
 # crons = ["*/2 * * * *"]
+
+[env.fr-town-2]
+name = "fr-town-2-finality"
+workers_dev = true
+[env.fr-town-2.vars]
+FINALITY_PROFILE = '{"finality":"besu-qbft-v1","chainId":3432073,"genesisHash":"0xa0f4e1df34e7f3715a576d73e60f77b77d0b45b888aef8fbf52e0fe561f8901a","deploymentEpoch":"ep_c7b8e40c8ce63342","validatorSetDigest":"0xd2f33e4db7ea4ce2c4b0b93096d364b4787fc72614772938b48c7ac774d2c281","validatorCount":2,"firstExcludedHeight":30000,"maxAgeMs":300000,"checkpoint":{"height":5940,"hash":"0xfe9cfcbcc4ef37f622c9a80de5b663abdc4220c33c26d08a2be556b18f4b44f0","stateRoot":"0x5f13a2397bc48cdd8fe620b38c663413f904d2e1214f8673fce1be1764ccdce8","timestamp":1798209151}}'
+[[env.fr-town-2.durable_objects.bindings]]
+name = "CONTINUITY"
+class_name = "TownCheckpoint"
+[env.fr-town-2.triggers]
+crons = ["*/2 * * * *"]
