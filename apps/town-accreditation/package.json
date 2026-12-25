@@ -1,0 +1,27 @@
+{
+  "name": "@ap-town/town-accreditation",
+  "version": "0.0.1",
+  "private": true,
+  "description": "town-accreditation — the town's accreditation resolver (spec 465 §6.2.2, spec 461 §4.3): one Worker entrypoint `resolve(question)` for estates in the town's account and a public HTTP door, backed by one Durable Object that keeps one decision per question per finalized block. The walk is Ring 0 `resolveAccreditation`. Evidence, never authority: it signs nothing and holds no key.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "sh -c 'test -n \"$WRANGLER_ENV\" || { echo \"refusing bare deploy: set WRANGLER_ENV=<env from wrangler.toml>\" >&2; exit 1; }; exec wrangler deploy --env \"$WRANGLER_ENV\" \"$@\"' --",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agenticprimitives/attestations": "0.0.0-alpha.49",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
+    "@agenticprimitives/issuer-trust": "0.0.0-alpha.2",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.50",
+    "@ap-town/town-finality": "workspace:*",
+    "viem": "2.52.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260605.1",
+    "typescript": "5.7.3",
+    "vitest": "4.1.8",
+    "wrangler": "4.93.0"
+  }
+}
