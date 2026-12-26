@@ -1,4 +1,4 @@
-// The one holder of the verified head. Every call runs alone, in order: one verification in flight.
+// The one holder of the verified head. One verification in flight at a time; everyone asking meanwhile gets its answer.
 import type { Checkpoint } from './adapter.js';
 import { parseProfile, qbftVerifier, type HeaderReader, type QbftProfile, type QbftVerifier } from './qbft.js';
 import { headerReader } from './reader.js';
@@ -15,6 +15,14 @@ export function profileOf(env: Pick<Env, 'FINALITY_PROFILE'>): QbftProfile {
   return parseProfile(JSON.parse(env.FINALITY_PROFILE));
 }
 
+/**
+ * How long one verified head answers the question again (Ring 0 spec 466): one block period of the chain. The answer
+ * is always a head this holder has itself verified, and is still held to the profile's freshness rule when it is
+ * given. A caller can see a head at most this much older than a new verification would show, which is less than the
+ * time a block takes to be sealed. Memory only: nothing is stored, a restart verifies again, a refusal is never kept.
+ */
+export const HEAD_KEPT_MS = 2_000;
+
 /** The serialized checkpoint logic, apart from the runtime so it can be tested. */
 export class CheckpointHolder {
   #tail: Promise<unknown> = Promise.resolve();
@@ -23,14 +31,33 @@ export class CheckpointHolder {
     private readonly read: () => HeaderReader,
     private readonly storage: { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void> },
     private readonly clock: () => number = () => Math.floor(Date.now() / 1000),
+    private readonly ms: () => number = () => Date.now(),
   ) {}
+  #asking: Promise<Checkpoint | null> | null = null;
+  #kept: { point: Checkpoint; at: number } | null = null;
   #alone<T>(work: () => Promise<T>): Promise<T> {
     const run = this.#tail.then(work, work);
     this.#tail = run.catch(() => undefined);
     return run;
   }
   verifiedHead(): Promise<Checkpoint | null> {
+    const kept = this.#kept;
+    const age = kept ? this.ms() - kept.at : -1;
+    if (kept && age >= 0 && age < HEAD_KEPT_MS) {
+      try { this.verifier.requireFresh(kept.point, this.clock()); return Promise.resolve(kept.point); } catch { this.#kept = null; }
+    }
+    return (this.#asking ??= this.#verify().finally(() => { this.#asking = null; }));
+  }
+  /** The age of a kept head counts from the START of its verification: that is when the chain was asked. */
+  async #verify(): Promise<Checkpoint | null> {
+    let at = 0;
+    const point = await this.#advance(() => { at = this.ms(); });
+    this.#kept = point ? { point, at } : null;
+    return point;
+  }
+  #advance(begun: () => void): Promise<Checkpoint | null> {
     return this.#alone(async () => {
+      begun();
       try {
         return await this.verifier.advance(this.read(), {
           load: () => this.storage.get<Checkpoint>('head'),
