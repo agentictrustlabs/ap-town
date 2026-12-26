@@ -206,8 +206,10 @@ export function qbftVerifier(pinned: QbftProfile) {
     const headers = await Promise.all(Array.from({ length: end - prior.height }, (_, i) => read.header(prior.height + i + 1)));
     let point = prior;
     for (const h of headers) point = await successor(point, h, validators, clock());
-    await confirm(point, await read.header(point.height));
-    const after = Number(uint(await read.height()));
+    // Asked together, so they travel as one batch: both are read after every seal above was checked.
+    const [again, latest] = await Promise.all([read.header(point.height), read.height()]);
+    await confirm(point, again);
+    const after = Number(uint(latest));
     check(after >= target && after < profile.firstExcludedHeight, 'rollback_or_epoch_change');
     if (end > prior.height) await store.save(point);
     if (target !== after || end !== target) return null;

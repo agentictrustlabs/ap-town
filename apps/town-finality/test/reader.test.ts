@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { numberToHex } from 'viem';
-import { CheckpointHolder } from '../src/checkpoint-do';
+import { CheckpointHolder, HEAD_KEPT_MS } from '../src/checkpoint-do';
 import { verifiedBlockReader, type Checkpoint } from '../src/adapter';
 import { qbftVerifier, type HeaderReader } from '../src/qbft';
 import { headerReader } from '../src/reader';
@@ -74,15 +74,51 @@ it('the holder runs one verification at a time and answers null, never an older 
     height: async () => { running++; most = Math.max(most, running); await new Promise((r) => setTimeout(r, 5)); running--; if (down) throw Error('chain_unavailable'); return next.number; },
     header: async (n) => (n === 0 ? genesis : n === Number(first.number) ? first : next),
   };
-  const holder = new CheckpointHolder(verifier, () => read, storage, () => Number(next.timestamp));
+  let ms = 1_000;
+  const holder = new CheckpointHolder(verifier, () => read, storage, () => Number(next.timestamp), () => ms);
   const heads = await Promise.all([holder.verifiedHead(), holder.verifiedHead(), holder.verifiedHead()]);
   expect(heads).toEqual([point(next), point(next), point(next)]);
   expect(most).toBe(1);
   expect(await holder.sameLiveHead(point(next))).toBe(true);
   expect(await holder.sameLiveHead(point(first))).toBe(false);
   down = true;
+  ms += HEAD_KEPT_MS;
   expect(await holder.verifiedHead()).toBeNull();
   expect(store.get('head')).toEqual(point(next));
+});
+
+it('one verification answers everyone who asks while it runs and for one block period after it began, and no longer', async () => {
+  const store = new Map<string, unknown>();
+  const storage = { get: async <T>(k: string) => store.get(k) as T | undefined, put: async (k: string, v: unknown) => { store.set(k, v); } };
+  let ms = 1_000, seconds = Number(next.timestamp), runs = 0, down = false;
+  const read: HeaderReader = {
+    chainId: async () => { runs++; if (down) throw Error('chain_unavailable'); return numberToHex(Number(headers.chainId)); },
+    height: async () => next.number,
+    header: async (n) => (n === 0 ? genesis : n === Number(first.number) ? first : next),
+  };
+  const holder = new CheckpointHolder(verifier, () => read, storage, () => seconds, () => ms);
+  expect(await Promise.all(Array.from({ length: 12 }, () => holder.verifiedHead()))).toEqual(Array(12).fill(point(next)));
+  expect(runs).toBe(1);
+  ms += HEAD_KEPT_MS - 1;
+  expect(await holder.verifiedHead()).toEqual(point(next));
+  expect(runs).toBe(1);
+  // The kept head is still held to the profile's freshness rule when it is given.
+  seconds = Number(next.timestamp) + 300;
+  expect(await holder.verifiedHead()).toBeNull();
+  expect(runs).toBe(2);
+  // A refusal is not kept: the next question is a new verification.
+  seconds = Number(next.timestamp);
+  expect(await holder.verifiedHead()).toEqual(point(next));
+  expect(runs).toBe(3);
+  // After the period the chain is asked again, and a failed read is null, never the kept head.
+  ms += HEAD_KEPT_MS; down = true;
+  expect(await holder.verifiedHead()).toBeNull();
+  down = false; ms -= 10_000;
+  expect(await holder.verifiedHead()).toEqual(point(next));
+  // A clock that went backwards keeps nothing.
+  const before = runs; ms -= 10_000;
+  await holder.verifiedHead();
+  expect(runs).toBe(before + 1);
 });
 
 it('the adapter answers the finalized and latest tags from the verified head and requires the caller\'s reader to agree', async () => {

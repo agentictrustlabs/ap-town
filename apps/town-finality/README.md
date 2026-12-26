@@ -28,6 +28,9 @@ A consumer does what ap-federation's TRUST does:
 
 ## What is checked
 
+One verification answers everyone who asks while it runs, and for 2 seconds (one block period) from its start. The kept
+head is in memory only, is still held to `maxAgeMs` when given, and a refusal is never kept (Ring 0 spec 466).
+
 Every check of the federation's verifier is kept:
 
 - the chain id, and the genesis header against the pinned genesis hash
