@@ -8,6 +8,7 @@ import type { Sample } from './ops';
 import { withRedaction } from '@ap-town/redact';
 import { buildSignerBackend, createKmsViemAccount, PER_ACT_SIGNING_PURPOSES } from '@agenticprimitives/key-custody';
 import { answerPaymaster, isPaymasterMethod, paymasterConfig, RefusedError, type PaymasterConfig, type PaymasterEnv, type PaymasterSigner } from './paymaster';
+import { bucketOf, tokenRow } from './ratelimit';
 export { RateLimiter } from './ratelimit';
 export { ChainOpsDO } from './ops-do';
 export type { ChainGatewayOpsSummaryV1 } from './ops';
@@ -23,6 +24,8 @@ export type { ChainGatewayOpsSummaryV1 } from './ops';
 // is still the URL sent (the service routes by its own host and port, not the URL's) and still scopes the read
 // cache, so name it after the chain, e.g. http://<town>-chain-rpc/. Unbound, ORIGIN is fetched as before.
 interface Env extends PaymasterEnv { TOKENS: KVNamespace; RATE: DurableObjectNamespace; OPS?: DurableObjectNamespace; ORIGIN: string; CHAIN?: { fetch: typeof fetch }; ESTIMATE_GAS_CAP?: string; ORIGIN_CLIENT_ID?: string; ORIGIN_CLIENT_SECRET?: string; TOWN_OPS_TOKEN?: string; CHAIN_GENERATION?: string;
+  /** Where the chain is, as a Durable Object location hint (`wnam`, `enam`, …): the rate buckets are kept there. */
+  CHAIN_REGION?: string;
   /** Contracts anyone may send transactions to without a token (comma-separated). Unset: token-only. */
   PUBLIC_TO?: string; PUBLIC_READ_RPS?: string; PUBLIC_WRITE_RPS?: string;
   /** The paymaster's on-chain `verifyingSigner` (optional): when set, the AKCS key must be that address or nothing is signed. */
@@ -79,7 +82,7 @@ async function sponsor(env: Env, rec: TokenRecord, call: Rpc): Promise<Response>
   const cfg = paymasterConfig(env);
   if (typeof cfg === 'string') return err(call.id, -32601, cfg, 404);
   if (!(rec.writeRps > 0)) return err(call.id, -32001, 'this app token may not send transactions, so it is not sponsored', 403);
-  const ok = await env.RATE.get(env.RATE.idFromName(rec.app)).fetch('https://rl/take', { method: 'POST', body: JSON.stringify({ reads: 0, writes: 1, readRps: rec.readRps, writeRps: rec.writeRps }) }).then(r => r.json() as Promise<{ ok: boolean; retryAfter?: number }>);
+  const ok = await bucketOf(env.RATE, rec.app, env.CHAIN_REGION).fetch('https://rl/take', { method: 'POST', body: JSON.stringify({ reads: 0, writes: 1, readRps: rec.readRps, writeRps: rec.writeRps }) }).then(r => r.json() as Promise<{ ok: boolean; retryAfter?: number }>);
   if (!ok.ok) return err(call.id, -32005, `rate limited (retry ~${ok.retryAfter}s)`, 429);
   try {
     const signer = await paymasterSigner(cfg);
@@ -153,7 +156,7 @@ export default withRedaction({
       // No token, on a gateway open to the public: a small budget per caller address, and writes to PUBLIC_TO only.
       rec = !bearer
         ? { app: `public:${req.headers.get('cf-connecting-ip') ?? 'unknown'}`, readRps: Number(env.PUBLIC_READ_RPS ?? 5), writeRps: Number(env.PUBLIC_WRITE_RPS ?? 0.2) } as TokenRecord
-        : await env.TOKENS.get(`t:${await sha256(bearer)}`, 'json') as TokenRecord | null;
+        : await tokenRow<TokenRecord>(env.TOKENS, `t:${await sha256(bearer)}`);
       if (!rec) { record(env, ctx, [sampleOf(null, null, { outcome: 'denied', denied: 'badToken' })]); return err(null, -32001, 'unknown or revoked app token', 401); }
       let body: Rpc | Rpc[]; try { body = await req.json(); } catch { record(env, ctx, [sampleOf(rec, null, { outcome: 'denied', denied: 'batchShape' })]); return err(null, -32700, 'parse error'); }
       calls = Array.isArray(body) ? body : [body];
@@ -169,7 +172,7 @@ export default withRedaction({
       for (const c of calls) if (typeof c?.method !== 'string' || !isAllowed(c.method)) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(c?.id ?? null, -32601, `method not permitted: ${c?.method}`, 403); }
       if (!bearer) { const why = publicRefusal(calls, targets); if (why) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(calls[0]?.id ?? null, -32601, why, 403); } }
       const reads = calls.filter(c => !isWrite(c.method)).length, writes = calls.length - reads;
-      const rl = env.RATE.get(env.RATE.idFromName(rec.app));
+      const rl = bucketOf(env.RATE, rec.app, env.CHAIN_REGION);
       const ok = await rl.fetch('https://rl/take', { method: 'POST', body: JSON.stringify({ reads, writes, readRps: rec.readRps, writeRps: rec.writeRps }) }).then(r => r.json() as Promise<{ ok: boolean; denied?: string; retryAfter?: number }>);
       if (!ok.ok && ok.denied) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'rateLimited' })]); return err(calls[0]?.id ?? null, -32003, `this app token may not send ${ok.denied === 'writes' ? 'transactions' : 'reads'}`, 403); }
       if (!ok.ok) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'rateLimited' })]); return err(calls[0]?.id ?? null, -32005, `rate limited (retry ~${ok.retryAfter}s)`, 429); }
