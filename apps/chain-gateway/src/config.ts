@@ -8,8 +8,11 @@ export const CACHE_TTL_S = (method: string, params: unknown[]): number => {
   if (method === 'eth_chainId' || method === 'net_version' || method === 'web3_clientVersion') return 3600;
   const tag = typeof params?.[params.length - 1] === 'string' ? String(params[params.length - 1]) : '';
   if (tag === 'pending') return 0;
+  // An answer about `latest` is never kept. The gateway runs beside its chain, so asking again costs
+  // milliseconds; a kept answer hides what the caller has just written. "This account has no code", asked
+  // before a deploy, was replayed after it and cost each new person two seconds (Ring 0 spec 466 L43).
   const byKey = /^0x[0-9a-fA-F]+$/.test(tag) || method === 'eth_getBlockByHash' || method === 'eth_getTransactionReceipt';
-  if (['eth_getLogs','eth_call','eth_getBlockByNumber','eth_getBalance','eth_getTransactionReceipt','eth_getBlockByHash','eth_getCode'].includes(method)) return byKey ? 30 : 2;
+  if (['eth_getLogs','eth_call','eth_getBlockByNumber','eth_getBalance','eth_getTransactionReceipt','eth_getBlockByHash','eth_getCode'].includes(method)) return byKey ? 30 : 0;
   return 0;
 };
 
