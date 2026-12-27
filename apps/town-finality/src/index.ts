@@ -20,10 +20,14 @@ export default class TownFinalityReader extends WorkerEntrypoint<Env> implements
   async verifiedHead(): Promise<Checkpoint | null> {
     try { return ((await this.#ask('/verified-head')) as Checkpoint | null) ?? null; } catch { return null; }
   }
+  /** For the timer and the public route: one answer, and nothing kept going for later. */
+  async #currentHead(): Promise<Checkpoint | null> {
+    try { return ((await this.#ask('/current-head')) as Checkpoint | null) ?? null; } catch { return null; }
+  }
   async sameLiveHead(point: Checkpoint): Promise<boolean> {
     try { return (await this.#ask('/same-live-head', point)) === true; } catch { return false; }
   }
-  override async scheduled(): Promise<void> { await this.verifiedHead(); }
+  override async scheduled(): Promise<void> { await this.#currentHead(); }
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.search || (url.pathname !== '/v1/head' && url.pathname !== '/v1/profile' && url.pathname !== '/v1/status')) return Response.json({ error: 'not_found' }, { status: 404, headers });
@@ -36,7 +40,7 @@ export default class TownFinalityReader extends WorkerEntrypoint<Env> implements
       // The stored height and the last refusal word, so an operator can tell "catching up" from "refusing".
       try { return Response.json({ status: await this.#ask('/status') }, { headers }); } catch { return Response.json({ status: null }, { status: 503, headers }); }
     }
-    const head = await this.verifiedHead();
+    const head = await this.#currentHead();
     return Response.json({ head }, { status: head ? 200 : 503, headers: head ? headers : { ...headers, 'retry-after': '10' } });
   }
 }
