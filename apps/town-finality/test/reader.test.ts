@@ -1,6 +1,6 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { numberToHex } from 'viem';
-import { CheckpointHolder, HEAD_KEPT_MS } from '../src/checkpoint-do';
+import { CheckpointHolder, HEAD_AHEAD_MS, HEAD_ASKED_MS, HEAD_KEPT_MS } from '../src/checkpoint-do';
 import { verifiedBlockReader, type Checkpoint } from '../src/adapter';
 import { qbftVerifier, type HeaderReader } from '../src/qbft';
 import { headerReader } from '../src/reader';
@@ -119,6 +119,42 @@ it('one verification answers everyone who asks while it runs and for one block p
   const before = runs; ms -= 10_000;
   await holder.verifiedHead();
   expect(runs).toBe(before + 1);
+});
+
+it('while someone asks, the next head is verified before it is needed; with nobody asking nothing runs', async () => {
+  vi.useFakeTimers();
+  try {
+    const store = new Map<string, unknown>();
+    const storage = { get: async <T>(k: string) => store.get(k) as T | undefined, put: async (k: string, v: unknown) => { store.set(k, v); } };
+    let runs = 0, down = false;
+    const read: HeaderReader = {
+      chainId: async () => { runs++; if (down) throw Error('chain_unavailable'); return numberToHex(Number(headers.chainId)); },
+      height: async () => next.number,
+      header: async (n) => (n === 0 ? genesis : n === Number(first.number) ? first : next),
+    };
+    const holder = new CheckpointHolder(verifier, () => read, storage, () => Number(next.timestamp));
+    // One answer alone starts nothing.
+    expect(await holder.verifiedHead()).toEqual(point(next));
+    await vi.advanceTimersByTimeAsync(HEAD_ASKED_MS * 2);
+    expect(runs).toBe(1);
+    // A decision keeps it current: long after the kept period, the answer is there without a new verification.
+    expect(await holder.wanted()).toEqual(point(next));
+    await vi.advanceTimersByTimeAsync(HEAD_KEPT_MS * 3);
+    const before = runs;
+    expect(before).toBeGreaterThan(3);
+    expect(await holder.wanted()).toEqual(point(next));
+    expect(runs).toBe(before);
+    // A read that fails ends the kept head too: nobody is given an older one.
+    down = true;
+    await vi.advanceTimersByTimeAsync(HEAD_AHEAD_MS + 10);
+    expect(await holder.verifiedHead()).toBeNull();
+    down = false;
+    // Nobody asks for a while: it stops.
+    await vi.advanceTimersByTimeAsync(HEAD_ASKED_MS + HEAD_AHEAD_MS);
+    const stopped = runs;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(runs).toBe(stopped);
+  } finally { vi.useRealTimers(); }
 });
 
 it('the adapter answers the finalized and latest tags from the verified head and requires the caller\'s reader to agree', async () => {

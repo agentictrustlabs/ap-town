@@ -212,7 +212,11 @@ export function qbftVerifier(pinned: QbftProfile) {
     const after = Number(uint(latest));
     check(after >= target && after < profile.firstExcludedHeight, 'rollback_or_epoch_change');
     if (end > prior.height) await store.save(point);
-    if (target !== after || end !== target) return null;
+    // Still behind the height this pass set out for: no head, the next pass goes on from here. A block that landed
+    // WHILE the pass ran is not that (Ring 0 spec 466 L47): this point was sealed, checked and confirmed a moment ago
+    // and is as final as it was. Refusing it made every caller ask again, and at one block a second that is most of
+    // the time. A caller sees a head at most as old as the one kept below.
+    if (end !== target) return null;
     requireFresh(point, clock());
     return point;
   }
