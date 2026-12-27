@@ -143,6 +143,13 @@ export default withRedaction({
 
     let rec: TokenRecord | null = null;
     let calls: Rpc[] | null = null;
+    // Where the time went, in whole milliseconds, for whoever tunes this path: the token row, the app's budget, the
+    // chain. Durations only (Ring 0 spec 466 L28).
+    const spent: string[] = [];
+    const timed = async <T>(what: string, work: Promise<T>): Promise<T> => {
+      const from = Date.now();
+      try { return await work; } finally { spent.push(`${what};dur=${Date.now() - from}`); }
+    };
     const run = async (): Promise<Response> => {
       if (req.method !== 'POST') return new Response('POST JSON-RPC only', { status: 405 });
       if (!env.ORIGIN) return err(null, -32603, 'gateway misconfigured: ORIGIN unset', 500);
@@ -156,7 +163,7 @@ export default withRedaction({
       // No token, on a gateway open to the public: a small budget per caller address, and writes to PUBLIC_TO only.
       rec = !bearer
         ? { app: `public:${req.headers.get('cf-connecting-ip') ?? 'unknown'}`, readRps: Number(env.PUBLIC_READ_RPS ?? 5), writeRps: Number(env.PUBLIC_WRITE_RPS ?? 0.2) } as TokenRecord
-        : await tokenRow<TokenRecord>(env.TOKENS, `t:${await sha256(bearer)}`);
+        : await timed('token', tokenRow<TokenRecord>(env.TOKENS, `t:${await sha256(bearer)}`));
       if (!rec) { record(env, ctx, [sampleOf(null, null, { outcome: 'denied', denied: 'badToken' })]); return err(null, -32001, 'unknown or revoked app token', 401); }
       let body: Rpc | Rpc[]; try { body = await req.json(); } catch { record(env, ctx, [sampleOf(rec, null, { outcome: 'denied', denied: 'batchShape' })]); return err(null, -32700, 'parse error'); }
       calls = Array.isArray(body) ? body : [body];
@@ -173,7 +180,7 @@ export default withRedaction({
       if (!bearer) { const why = publicRefusal(calls, targets); if (why) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(calls[0]?.id ?? null, -32601, why, 403); } }
       const reads = calls.filter(c => !isWrite(c.method)).length, writes = calls.length - reads;
       const rl = bucketOf(env.RATE, rec.app, env.CHAIN_REGION);
-      const ok = await rl.fetch('https://rl/take', { method: 'POST', body: JSON.stringify({ reads, writes, readRps: rec.readRps, writeRps: rec.writeRps }) }).then(r => r.json() as Promise<{ ok: boolean; denied?: string; retryAfter?: number }>);
+      const ok = await timed('budget', rl.fetch('https://rl/take', { method: 'POST', body: JSON.stringify({ reads, writes, readRps: rec.readRps, writeRps: rec.writeRps }) }).then(r => r.json() as Promise<{ ok: boolean; denied?: string; retryAfter?: number }>));
       if (!ok.ok && ok.denied) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'rateLimited' })]); return err(calls[0]?.id ?? null, -32003, `this app token may not send ${ok.denied === 'writes' ? 'transactions' : 'reads'}`, 403); }
       if (!ok.ok) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'rateLimited' })]); return err(calls[0]?.id ?? null, -32005, `rate limited (retry ~${ok.retryAfter}s)`, 429); }
       if (!Array.isArray(body)) {
@@ -183,7 +190,7 @@ export default withRedaction({
           const hit = await caches.default.match(key);
           if (hit) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'cacheHit', gasCapInjected })]); const j = await hit.json() as { result?: unknown }; return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: j.result }), { headers: { 'content-type': 'application/json', 'x-cache': 'HIT' } }); }
           const t0 = Date.now();
-          const res = await forward(env, body); const j = await res.clone().json() as { error?: unknown; result?: unknown };
+          const res = await timed('chain', forward(env, body)); const j = await res.clone().json() as { error?: unknown; result?: unknown };
           record(env, ctx, [sampleOf(rec, calls, { outcome: res.ok && !j.error ? 'forwarded' : 'upstreamError', upstreamMs: Date.now() - t0, gasCapInjected })]);
           // Never cache an error OR a null/absent result — a pending tx's receipt/getBlock returns
           // null, and caching it would mask the real value for the whole TTL (starves receipt polls).
@@ -192,7 +199,7 @@ export default withRedaction({
         }
       }
       const t0 = Date.now();
-      const res = await forward(env, body);
+      const res = await timed('chain', forward(env, body));
       // The chain's head, read off any eth_blockNumber that passes — the Pulse's block rate without a poller of its own.
       if (!Array.isArray(body) && body.method === 'eth_blockNumber' && env.OPS) {
         const j = await res.clone().json().catch(() => null) as { result?: unknown } | null;
@@ -206,6 +213,7 @@ export default withRedaction({
     const res = await run();
     const h = new Headers(res.headers);
     for (const [k, v] of Object.entries(cors)) h.set(k, v);
+    if (spent.length) h.set('server-timing', spent.join(', '));
     return new Response(res.body, { status: res.status, headers: h });
   },
 });
