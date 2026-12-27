@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RateLimiter, bucketOf, tokenRow, TOKEN_KEPT_MS } from '../src/ratelimit';
+import { RateLimiter, bucketOf, keepLease, spendLease, tokenRow, LEASE_MS, TOKEN_KEPT_MS } from '../src/ratelimit';
 
 const limiter = () => {
   const m = new Map<string, unknown>();
@@ -40,5 +40,29 @@ describe('a kept token row', () => {
     expect(await tokenRow(kv(null), 't:none', 0)).toBeNull();
     expect(await tokenRow(kv(null), 't:none', 1)).toBeNull();
     expect(asked).toEqual(['t:known', 't:known', 't:none', 't:none']);
+  });
+});
+
+describe('reads paid in advance (Ring 0 spec 466 L37)', () => {
+  it('come out of the budget, and one caller never takes more than half of what is left', async () => {
+    const rl = new RateLimiter({} as never);
+    const body = { reads: 1, writes: 0, readRps: 10, writeRps: 0 }; // a budget of 20
+    const first = await take(rl, { ...body, lease: 20 }) as { leased: number };
+    expect(first).toEqual({ ok: true, leased: 9 });
+    const second = await take(rl, { ...body, lease: 20 }) as { leased: number };
+    expect(second.leased).toBeLessThanOrEqual(5);
+    let given = 2 + first.leased + second.leased;
+    while ((await take(rl, body) as { ok: boolean }).ok) given++;
+    expect(given).toBeLessThanOrEqual(21); // 20, and what refilled while this ran
+    expect((await take(rl, { ...body, lease: 20 }) as { ok: boolean }).ok).toBe(false);
+  });
+  it('are spent once, for a moment, by the app that took them', () => {
+    keepLease('a', 3, 1_000);
+    expect(spendLease('b', 1, 1_000)).toBe(false);
+    expect([spendLease('a', 2, 1_000), spendLease('a', 2, 1_000), spendLease('a', 1, 1_000), spendLease('a', 1, 1_000)]).toEqual([true, false, true, false]);
+    keepLease('a', 3, 1_000);
+    expect(spendLease('a', 1, 1_000 + LEASE_MS)).toBe(false);
+    keepLease('a', -1, 1_000); keepLease('a', undefined, 1_000);
+    expect(spendLease('a', 1, 1_000)).toBe(false);
   });
 });
