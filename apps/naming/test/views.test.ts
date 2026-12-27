@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { namehash } from '@agenticprimitives/agent-naming';
 import { TOWNS } from '@ap-town/town-model';
-import { displayOf, identityOf, labelRefusal, nameView, nameViewLocal, namesLike, namesLikeLocal, searchView, searchViewLocal, type Ctx } from '../worker/views';
+import { displayOf, identityOf, labelRefusal, nameView, nameViewLocal, namesLike, namesLikeLocal, protectingDomain, searchView, searchViewLocal, type Ctx } from '../worker/views';
 import type { Peer } from '../worker/peers';
 import type { Chain } from '../worker/chain';
 
@@ -218,5 +218,28 @@ describe('one namespace, one root (spec 440 §C) — a local table never answers
     hopeCtx.root = { town: 'faithchain', chainId: 34348, host: 'x', manifest: TOWNS.faithchain!, get: async () => ({ ok: false, error: 'down' }) };
     hopeCtx.peers = [hopeCtx.root];
     await expect(nameView(hopeCtx, 'rich-impact.me')).rejects.toThrow(/rooted at faithchain/);
+  });
+});
+
+describe('what stands in the way of a free name (Ring 0 spec 466 L39)', () => {
+  const dns = (held: string[], broken: string[] = []) => {
+    const seen: string[] = []; let open = 0; let most = 0;
+    const fetchFn = (async (u: string) => {
+      const q = new URL(u).searchParams; const key = `${q.get('name')} ${q.get('type')}`; seen.push(key);
+      open++; most = Math.max(most, open); await new Promise((r) => setTimeout(r, 2)); open--;
+      if (broken.includes(key)) return new Response('', { status: 500 });
+      return Response.json({ Status: 0, ...(held.includes(key) ? { Answer: [{}] } : {}) });
+    }) as unknown as typeof fetch;
+    return { fetchFn, seen, most: () => most };
+  };
+  it('asks all eight at once, and .com still comes before .org', async () => {
+    const d = dns(['acme.com MX', 'acme.org A']);
+    expect(await protectingDomain('acme', d.fetchFn)).toEqual({ domain: 'acme.com', unknown: false });
+    expect(d.seen).toHaveLength(8); expect(d.most()).toBe(8);
+  });
+  it('says it could not tell when an answer is missing and none says the domain exists', async () => {
+    expect(await protectingDomain('acme', dns([], ['acme.org NS']).fetchFn)).toEqual({ domain: null, unknown: true });
+    expect(await protectingDomain('acme', dns(['acme.org A'], ['acme.com A']).fetchFn)).toEqual({ domain: 'acme.org', unknown: false });
+    expect(await protectingDomain('acme', dns([]).fetchFn)).toEqual({ domain: null, unknown: false });
   });
 });
