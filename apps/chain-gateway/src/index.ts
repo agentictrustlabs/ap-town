@@ -8,7 +8,7 @@ import type { Sample } from './ops';
 import { withRedaction } from '@ap-town/redact';
 import { buildSignerBackend, createKmsViemAccount, PER_ACT_SIGNING_PURPOSES } from '@agenticprimitives/key-custody';
 import { answerPaymaster, isPaymasterMethod, paymasterConfig, RefusedError, type PaymasterConfig, type PaymasterEnv, type PaymasterSigner } from './paymaster';
-import { bucketOf, tokenRow } from './ratelimit';
+import { bucketOf, keepLease, LEASE_READS, spendLease, tokenRow } from './ratelimit';
 export { RateLimiter } from './ratelimit';
 export { ChainOpsDO } from './ops-do';
 export type { ChainGatewayOpsSummaryV1 } from './ops';
@@ -180,7 +180,12 @@ export default withRedaction({
       if (!bearer) { const why = publicRefusal(calls, targets); if (why) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(calls[0]?.id ?? null, -32601, why, 403); } }
       const reads = calls.filter(c => !isWrite(c.method)).length, writes = calls.length - reads;
       const rl = bucketOf(env.RATE, rec.app, env.CHAIN_REGION);
-      const ok = await timed('budget', rl.fetch('https://rl/take', { method: 'POST', body: JSON.stringify({ reads, writes, readRps: rec.readRps, writeRps: rec.writeRps }) }).then(r => r.json() as Promise<{ ok: boolean; denied?: string; retryAfter?: number }>));
+      const { app, readRps, writeRps } = rec;
+      const lessee = `${app}|${readRps}|${writeRps}`; // a changed budget starts without the old one's prepaid reads
+      const ask = () => rl.fetch('https://rl/take', { method: 'POST', body: JSON.stringify({ reads, writes, readRps, writeRps, ...(bearer && !writes ? { lease: LEASE_READS } : {}) }) })
+        .then(r => r.json() as Promise<{ ok: boolean; denied?: string; retryAfter?: number; leased?: number }>);
+      const ok: Awaited<ReturnType<typeof ask>> = bearer && !writes && spendLease(lessee, reads) ? { ok: true } : await timed('budget', ask());
+      if (ok.ok) keepLease(lessee, ok.leased);
       if (!ok.ok && ok.denied) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'rateLimited' })]); return err(calls[0]?.id ?? null, -32003, `this app token may not send ${ok.denied === 'writes' ? 'transactions' : 'reads'}`, 403); }
       if (!ok.ok) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'rateLimited' })]); return err(calls[0]?.id ?? null, -32005, `rate limited (retry ~${ok.retryAfter}s)`, 429); }
       if (!Array.isArray(body)) {

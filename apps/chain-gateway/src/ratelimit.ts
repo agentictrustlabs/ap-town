@@ -5,7 +5,7 @@ export class RateLimiter {
   #kept = new Map<'r' | 'w', { tokens: number; ts: number }>();
   constructor(_state: DurableObjectState) {}
   async fetch(req: Request): Promise<Response> {
-    const { reads, writes, readRps, writeRps } = await req.json() as { reads: number; writes: number; readRps: number; writeRps: number };
+    const { reads, writes, readRps, writeRps, lease = 0 } = await req.json() as { reads: number; writes: number; readRps: number; writeRps: number; lease?: number };
     const now = Date.now();
     const take = (kind: 'r' | 'w', want: number, rps: number) => {
       if (want <= 0) return { ok: true };
@@ -19,7 +19,12 @@ export class RateLimiter {
       return { ok: true };
     };
     const r = take('r', reads, readRps); if (!r.ok) return Response.json(r);
-    return Response.json(take('w', writes, writeRps));
+    const w = take('w', writes, writeRps); if (!w.ok || !(lease > 0)) return Response.json(w);
+    // Reads paid for now and used in the next moment by the isolate that asked. Never more than half of what is left, so
+    // one isolate cannot empty the budget for the others.
+    const left = this.#kept.get('r')?.tokens ?? Math.max(readRps * 2, 1);
+    const leased = Math.min(Math.floor(lease), Math.floor(left / 2));
+    return Response.json(leased > 0 && take('r', leased, readRps).ok ? { ok: true, leased } : { ok: true });
   }
 }
 
@@ -33,6 +38,29 @@ export function bucketOf<T>(ns: { idFromName(name: string): DurableObjectId; get
   const near = REGIONS.find((r) => r === region);
   if (region && !near) throw new Error('CHAIN_REGION is not a Durable Object location hint');
   return near ? ns.get(ns.idFromName(`${app}@${near}`), { locationHint: near }) : ns.get(ns.idFromName(app));
+}
+
+/**
+ * READS PAID IN ADVANCE. The budget is one object, a trip away, and asking it before every question cost more than the
+ * chain did. So an isolate that is reading takes a few more reads with the ones it needs and spends those first. They
+ * are debited when taken and lost if unused, so an app is never given more than its budget; they are held for as long
+ * as a full budget takes to refill. A write is always asked for.
+ */
+export const LEASE_READS = 20;
+export const LEASE_MS = 2_000;
+const leases = new Map<string, { left: number; until: number }>();
+export function spendLease(key: string, reads: number, now = Date.now()): boolean {
+  const l = leases.get(key);
+  if (!l) return false;
+  if (l.until <= now) { leases.delete(key); return false; }
+  if (l.left < reads) return false;
+  l.left -= reads;
+  return true;
+}
+export function keepLease(key: string, leased: unknown, now = Date.now()): void {
+  if (typeof leased !== 'number' || !Number.isSafeInteger(leased) || leased <= 0) return;
+  if (leases.size >= 500) leases.clear();
+  leases.set(key, { left: leased, until: now + LEASE_MS });
 }
 
 /** A token row, kept in this isolate for ten seconds so a burst of calls looks it up once. An unknown token is never kept. */
