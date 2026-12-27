@@ -20,13 +20,14 @@ describe('cache TTL', () => {
     expect(CACHE_TTL_S('eth_chainId', [])).toBe(3600);
     expect(CACHE_TTL_S('net_version', [])).toBe(3600);
   });
-  it('pending-tagged reads are never cached; keyed reads 30s; tip reads 2s', () => {
+  it('pending-tagged reads are never cached; keyed reads 30s; reads of latest are never kept', () => {
     expect(CACHE_TTL_S('eth_call', [{}, 'pending'])).toBe(0);
     expect(CACHE_TTL_S('eth_call', [{}, '0x10'])).toBe(30);
     expect(CACHE_TTL_S('eth_getBlockByHash', ['0xabc', false])).toBe(30);
     expect(CACHE_TTL_S('eth_getTransactionReceipt', ['0xabc'])).toBe(30);
-    expect(CACHE_TTL_S('eth_call', [{}, 'latest'])).toBe(2);
-    expect(CACHE_TTL_S('eth_getLogs', [{}])).toBe(2);
+    expect(CACHE_TTL_S('eth_call', [{}, 'latest'])).toBe(0);
+    expect(CACHE_TTL_S('eth_getLogs', [{}])).toBe(0);
+    expect(CACHE_TTL_S('eth_getCode', ['0xabc', 'latest'])).toBe(0);
   });
   it('writes and uncached reads are 0', () => {
     expect(CACHE_TTL_S('eth_sendRawTransaction', ['0x'])).toBe(0);
