@@ -164,9 +164,14 @@ describe('priced roots: the price is read from the root’s PricedSubregistry (s
     const ctx = fakeCtx();
     expect(await pricingOf(ctx, ODD as Address)).toBeNull();
     let reads = 0;
-    const c2 = fakeCtx({ coinReads: () => { reads++; } });
+    // Its own chain id: the coin of a contract is kept per chain and contract, and another test read this one.
+    const elsewhere = (c: Ctx): Ctx => ({ ...c, town: { ...c.town, chain: { ...c.town.chain, id: 987654 } } });
+    const c2 = elsewhere(fakeCtx({ coinReads: () => { reads++; } }));
     await Promise.all([pricingOf(c2, PRICED as Address), pricingOf(c2, PRICED as Address)]);
     expect(reads).toBe(2); // symbol + decimals, once
+    // Another request (another chain client) in this isolate does not ask again: they are fixed in the contracts' code.
+    expect((await pricingOf(elsewhere(fakeCtx({ coinReads: () => { reads++; } })), PRICED as Address))!.coin.decimals).toBeGreaterThan(0);
+    expect(reads).toBe(2);
   });
 
   it('a read that fails is an error, never "free" (ADR-0013)', async () => {

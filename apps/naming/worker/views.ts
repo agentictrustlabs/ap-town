@@ -20,21 +20,23 @@ export const PAGE_SIZE = 48;
 /** Spec 431 §3 — the domain that protects `label`: the first of `<label>.com`, `<label>.org` that exists in DNS
  *  (A, AAAA, MX or NS), read over DNS-over-HTTPS. A public fact; `unknown` when the lookup could not run. */
 export async function protectingDomain(label: string, fetchFn: typeof fetch = fetch): Promise<{ domain: string | null; unknown: boolean }> {
-  let unknown = false;
-  for (const tld of ['com', 'org']) {
-    const host = `${label}.${tld}`;
-    try {
-      let found = false;
-      for (const type of ['A', 'AAAA', 'MX', 'NS']) {
+  // Every question is public and none waits for another's answer (Ring 0 spec 466 L39): asked one by one, a name with no
+  // domain cost eight round trips. The order still decides: `.com` before `.org`.
+  const exists = async (host: string): Promise<boolean | null> => {
+    const answers = await Promise.all(['A', 'AAAA', 'MX', 'NS'].map(async (type): Promise<boolean | null> => {
+      try {
         const r = await fetchFn(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=${type}`, { headers: { accept: 'application/dns-json' } });
-        if (!r.ok) { unknown = true; break; }
+        if (!r.ok) return null;
         const b = (await r.json()) as { Status?: number; Answer?: unknown[] };
-        if (b.Status === 0 && Array.isArray(b.Answer) && b.Answer.length > 0) { found = true; break; }
-      }
-      if (found) return { domain: host, unknown: false };
-    } catch { unknown = true; }
-  }
-  return { domain: null, unknown };
+        return b.Status === 0 && Array.isArray(b.Answer) && b.Answer.length > 0;
+      } catch { return null; }
+    }));
+    return answers.includes(true) ? true : answers.includes(null) ? null : false;
+  };
+  const hosts = ['com', 'org'].map((tld) => `${label}.${tld}`);
+  const found = await Promise.all(hosts.map(exists));
+  const at = found.indexOf(true);
+  return at >= 0 ? { domain: hosts[at]!, unknown: false } : { domain: null, unknown: found.includes(null) };
 }
 
 const coinsOf = (units: bigint, decimals: number): number => Number(units / 10n ** BigInt(decimals));
@@ -77,6 +79,9 @@ export interface Pricing {
   priceOf(label: string): Promise<number>;
 }
 
+/** A priced subregistry's coin, its symbol and its decimals: fixed in the contracts' code, so read once per isolate. Only
+ *  answers are kept, never a promise (one request must not wait on another's read, see `rpcUrlForThisRequest`). */
+const coinFacts = new Map<string, Pricing['coin']>();
 const pricingMemo = new WeakMap<object, Map<string, Promise<Pricing | null>>>();
 const notThere = (e: unknown): boolean => e instanceof BaseError && !!e.walk((x) => x instanceof ContractFunctionRevertedError || x instanceof ContractFunctionZeroDataError);
 
@@ -91,7 +96,14 @@ export function pricingOf(ctx: Ctx, subregistry: Address | null): Promise<Pricin
   if (hit) return hit;
   const read = <T,>(address: Address, abi: unknown, fn: string, args: readonly unknown[] = []) =>
     chain.client.readContract({ address, abi: abi as never, functionName: fn as never, args: args as never }) as Promise<T>;
+  const fixed = `${ctx.town.chain.id}:${a}`;
+  const priced = (coin: Pricing['coin']): Pricing => ({
+    subregistry: a, coin,
+    async priceOf(label: string) { return unitsToCoins(await read<bigint>(a, pricedSubregistryAbi, 'priceOf', [label]), coin.decimals); },
+  });
   const job = (async (): Promise<Pricing | null> => {
+    const known = coinFacts.get(fixed);
+    if (known) return priced(known);
     let coinAddr: Address;
     try { coinAddr = lower(await read<Address>(a, pricedSubregistryAbi, 'COIN')); } catch (e) {
       if (notThere(e) && !chain.pricedSet.has(a)) return null;
@@ -100,10 +112,8 @@ export function pricingOf(ctx: Ctx, subregistry: Address | null): Promise<Pricin
     const coin = chain.coin && lower(chain.coin.address) === coinAddr
       ? { address: coinAddr, symbol: chain.coin.symbol, decimals: chain.coin.decimals }
       : await Promise.all([read<string>(coinAddr, erc20Abi, 'symbol'), read<number>(coinAddr, erc20Abi, 'decimals')]).then(([symbol, decimals]) => ({ address: coinAddr, symbol, decimals: Number(decimals) }));
-    return {
-      subregistry: a, coin,
-      async priceOf(label: string) { return unitsToCoins(await read<bigint>(a, pricedSubregistryAbi, 'priceOf', [label]), coin.decimals); },
-    };
+    coinFacts.set(fixed, coin);
+    return priced(coin);
   })();
   memo.set(a, job);
   job.catch(() => memo!.delete(a));
@@ -353,9 +363,13 @@ function issuanceOf(args: { parentOnChain: string; atRoot: boolean; parentOwner:
   return { how: 'parent-owner', parent, by: parentOwner, sentence: `Issued by the owner of ${parent}, free, from their Home. Nobody else can issue a name under ${parent}.` };
 }
 
-export async function nameViewLocal(ctx: Ctx, input: string): Promise<NameView> {
+/** `onFree`: told the name as soon as this chain says nobody holds it, before the price and the domain are read. */
+export async function nameViewLocal(ctx: Ctx, input: string, onFree?: (name: string) => void): Promise<NameView> {
   const { chain, town } = ctx;
-  const s = await stamp(ctx);
+  // Asked with the name's own facts, in one request to the chain.
+  const stamped = stamp(ctx);
+  stamped.catch(() => undefined); // met below
+  let s!: Stamp;
   const estates = estatesOf(town);
   const raw = input.trim();
   const blank = (over: Partial<NameView>): NameView => ({
@@ -366,8 +380,8 @@ export async function nameViewLocal(ctx: Ctx, input: string): Promise<NameView> 
   });
 
   let p: ParsedAgentName;
-  try { p = parseAgentName(raw); } catch (e) { return blank({ invalid: refusal(e) }); }
-  if (p.kind === 'root') return blank({ invalid: { rule: 'root', detail: `.${p.normalized} is a root, not a name. It has its own page.` }, tld: p.normalized, form: 'root', depth: 1 });
+  try { p = parseAgentName(raw); } catch (e) { s = await stamped; return blank({ invalid: refusal(e) }); }
+  if (p.kind === 'root') { s = await stamped; return blank({ invalid: { rule: 'root', detail: `.${p.normalized} is a root, not a name. It has its own page.` }, tld: p.normalized, form: 'root', depth: 1 }); }
 
   const node = p.node as Hex;
   // A name at any depth (spec 459 §4.7 N8): the labels say where it hangs. Its parent is the name to the right of its
@@ -394,6 +408,7 @@ export async function nameViewLocal(ctx: Ctx, input: string): Promise<NameView> 
     chain.reg<boolean>('recordExists', [parentNode]), chain.reg<Address>('subregistry', [parentNode]), chain.reg<Address>('owner', [parentNode]),
     Promise.all(above.map((n) => Promise.all([chain.reg<boolean>('recordExists', [nodeOfName(n)]), chain.reg<Address>('owner', [nodeOfName(n)])]))),
   ]);
+  s = await stamped;
   const owner = nz(ownerRaw);
   const parentOwner = nz(parentOwnerRaw);
   const lineage: LineageRow[] = atRoot ? [] : [
@@ -401,6 +416,9 @@ export async function nameViewLocal(ctx: Ctx, input: string): Promise<NameView> 
     { name: displayOf(parentOnChain), onChainName: parentOnChain, exists: !!parentExists, owner: parentOwner },
   ];
   const parentSubAddr = nz(parentSub);
+  if (!exists && parentExists) onFree?.(p.normalized);
+  // What stands in the way of a free name is a public fact of its label: asked while the price is read.
+  const protection = !exists && parentExists && atRoot ? protectingDomain(labels[0]!) : null;
   const parentPricing = parentExists ? await pricingOf(ctx, parentSubAddr) : null;
   const parentOpen = !!parentSubAddr && chain.open.has(parentSubAddr);
   const issuance = parentExists ? issuanceOf({ parentOnChain, atRoot, parentOwner, parentSub: parentSubAddr, pricing: parentPricing, open: parentOpen }) : null;
@@ -420,8 +438,7 @@ export async function nameViewLocal(ctx: Ctx, input: string): Promise<NameView> 
     let price: NameView['price'] = null;
     if (parentPricing && atRoot) {
       const label = labels[0]!;
-      const coins = await parentPricing.priceOf(label);
-      const prot = await protectingDomain(label);
+      const [coins, prot] = await Promise.all([parentPricing.priceOf(label), protection!]);
       price = { coins, coin: parentPricing.coin.symbol, label, subregistry: parentPricing.subregistry, estateMayPay: true, protectedBy: prot.domain, dnsUnknown: prot.unknown && !prot.domain };
     }
     const availability = p.kind === 'scoped' || p.kind === 'type-node'
@@ -784,15 +801,16 @@ export async function namesLikeLocal(ctx: Ctx, query: string, tld: string | null
 const rootUnreachable = (ctx: Ctx, why: string): Error => new Error(`names here are rooted at ${ctx.root!.town}, whose naming service could not be asked — ${why}`);
 
 /** This town's stamp over the root's answer: our chain and block, and the root's as `rootedAt`. */
-async function rootedStamp(ctx: Ctx, rootAnswer: Stamp): Promise<Stamp> {
-  const s = await stamp(ctx);
+function rootedStamp(ctx: Ctx, s: Stamp, rootAnswer: Stamp): Stamp {
   return { ...s, rootedAt: { town: rootAnswer.town, chainId: rootAnswer.chainId, block: rootAnswer.block, host: ctx.root!.host } };
 }
 
 async function fromRoot<T extends Stamp>(ctx: Ctx, path: string): Promise<T> {
+  const here = stamp(ctx);
+  here.catch(() => undefined); // met below
   const r = await ctx.root!.get<T>(path);
   if (!r.ok) throw rootUnreachable(ctx, r.error);
-  return { ...r.data, ...(await rootedStamp(ctx, r.data)) };
+  return { ...r.data, ...rootedStamp(ctx, await here, r.data) };
 }
 
 /** On a root: which other towns' tables hold `name`. `null` when any peer could not be asked. */
@@ -810,19 +828,26 @@ const elsewhereBanner = (rows: ClaimedElsewhere[]): Banner => ({
 
 export async function nameView(ctx: Ctx, input: string): Promise<NameView> {
   if (!ctx.root) {
-    const v = await nameViewLocal(ctx, input);
+    // The other towns are asked while this chain's price and the domain are read.
+    let asked: { name: string; answer: Promise<ClaimedElsewhere[] | null> } | null = null;
+    const v = await nameViewLocal(ctx, input, (name) => { asked = { name, answer: claimedElsewhereOf(ctx, name) }; });
+    const elsewhere = asked as { name: string; answer: Promise<ClaimedElsewhere[] | null> } | null;
     // Any name, at any depth: a Home on another chain may have written it — or its parent — in that chain's table.
     if ((v.status !== 'available' && v.status !== 'expired') || v.form === 'root') return v;
-    const claimedElsewhere = await claimedElsewhereOf(ctx, v.name);
+    const claimedElsewhere = await (elsewhere?.name === v.name ? elsewhere.answer : claimedElsewhereOf(ctx, v.name));
     const banners = claimedElsewhere?.length ? [elsewhereBanner(claimedElsewhere), ...v.banners] : claimedElsewhere === null ? [...v.banners, { tone: 'info' as const, title: 'The other towns could not be asked', body: 'Whether a Home on another chain has claimed this name in its own table could not be checked just now. This chain’s answer stands; the federation’s does not yet.' }] : v.banners;
     return { ...v, banners, claimedElsewhere };
   }
   // Rooted elsewhere: the root's answer is the answer; this chain's table is shown beside it, never instead of it.
+  // Both are asked at once. The node is the root's to say: an answer read here about any other node is read again.
+  const { chain, town } = ctx;
+  const localFacts = (node: Hex) => Promise.all([chain.reg<boolean>('recordExists', [node]), chain.reg<Address>('owner', [node]), chain.ur<Address>('resolveName', [node])]);
+  const guess = ((): Hex | null => { try { return parseAgentName(input.trim()).node as Hex; } catch { return null; } })();
+  const early = guess ? localFacts(guess) : null;
+  early?.catch(() => undefined); // met below
   const r = await fromRoot<NameView>(ctx, `/name/${encodeURIComponent(input.trim())}`);
   if (r.status === 'invalid' || r.form === 'root') return { ...r, local: null };
-  const { chain, town } = ctx;
-  const node = r.node;
-  const [exists, ownerRaw, target] = await Promise.all([chain.reg<boolean>('recordExists', [node]), chain.reg<Address>('owner', [node]), chain.ur<Address>('resolveName', [node])]);
+  const [exists, ownerRaw, target] = await (early && guess === r.node ? early : localFacts(r.node));
   const local: NonNullable<NameView['local']> = { town: town.town, chainId: town.chain.id, exists, agent: nz(target), owner: nz(ownerRaw) };
   const banners: Banner[] = [];
   if (r.status === 'registered' && local.exists) {
@@ -889,5 +914,5 @@ export async function rootPage(ctx: Ctx, tld: string, page: number): Promise<Roo
   const r = await ctx.root.get<RootPage | { error: string }>(`/root/${encodeURIComponent(tld)}?page=${page}`);
   if (!r.ok) { if (/ 404 /.test(` ${r.error} `)) return null; throw rootUnreachable(ctx, r.error); }
   if ('error' in r.data) return null;
-  return { ...r.data, ...(await rootedStamp(ctx, r.data)) };
+  return { ...r.data, ...rootedStamp(ctx, await stamp(ctx), r.data) };
 }
