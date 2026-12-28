@@ -3,7 +3,8 @@
 // fails is an error the caller reports, never a second path (ADR-0013).
 import { createPublicClient, http, type PublicClient } from 'viem';
 import { AgentNamingClient, agentNameRegistryAbi, agentNameUniversalResolverAbi, permissionlessSubregistryAbi } from '@agenticprimitives/agent-naming';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import faithchain from '../../../deployments/faithchain.json';
+import hopechain from '../../../deployments/hopechain.json';
 import type { TownManifest } from '@ap-town/town-model';
 import type { Address, Hex } from '../src/api-types';
 
@@ -38,20 +39,20 @@ const profileResolverAbi = [
   { type: 'function', name: 'isRegistered', stateMutability: 'view', inputs: [{ name: 'agent', type: 'address' }], outputs: [{ type: 'bool' }] },
 ] as const;
 
-/**
- * The town's contract addresses: the published deployment, with the manifest's overlay over it.
- *
- * A town whose chain the published package does not carry (one a person runs for themselves, built by AP Studio)
- * brings its WHOLE deployment record in `deploymentOverlay`, and then nothing is read from the package: the package's
- * tables are other chains' generations, and mixing one of their addresses into this town would point a read at a
- * contract that is not on this chain. Such a record must name its own generation and match the manifest's.
- */
+/** Studio supplies a complete generation 5 deployment. The two older towns have
+ * operator-maintained manifests, selected only by their own name, id and generation. */
 export function deploymentOf(town: TownManifest): Record<string, unknown> {
   const overlay = (town.chain.deploymentOverlay ?? {}) as Record<string, unknown>;
-  let published: object | null = null;
-  try { published = getDeployments(town.chain.deployment as Parameters<typeof getDeployments>[0]) as object; } catch { published = null; }
-  if (published) return { ...published, ...overlay };
-  if (!overlay.agentNameRegistry) throw new Error(`no deployment "${town.chain.deployment}" in @agenticprimitives/contracts, and the manifest does not carry one`);
+  const record = town.chain.deployment === 'faithchain' ? faithchain : town.chain.deployment === 'hopechain' ? hopechain : null;
+  if (overlay.chainId != null && overlay.chainId !== town.chain.id) throw new Error('Deployment chain id mismatch');
+  if (record) {
+    if (record.chainId !== town.chain.id || String(record.contractsGeneration) !== String(town.chain.generation) ||
+        (overlay.contractsGeneration != null && overlay.contractsGeneration !== record.contractsGeneration)) {
+      throw new Error('Deployment chain or generation mismatch');
+    }
+    return { ...record, ...overlay };
+  }
+  if (!overlay.agentNameRegistry) throw new Error(`no deployment "${town.chain.deployment}" on file, and the manifest does not carry one`);
   if (String(overlay.contractsGeneration) !== String(town.chain.generation)) {
     throw new Error(`the manifest's deployment is generation ${String(overlay.contractsGeneration)}, but the town says ${town.chain.generation}`);
   }

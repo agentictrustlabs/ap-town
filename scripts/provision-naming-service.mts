@@ -21,7 +21,7 @@ import { createPublicClient, encodeFunctionData, http, keccak256, toBytes, type 
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { AgentAccountClient, buildExecuteBatchCallData, type ContractCall } from '@agenticprimitives/agent-account';
 import { buildDeclareAgentTypeCalls, buildTypedClaimCalls, generateClaimSecret, SUBREGISTRY_MIN_COMMIT_AGE_SECONDS, namehash, agentNameUniversalResolverAbi, agentProfileResolverTypeAbi } from '@agenticprimitives/agent-naming';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '../deployments/index.js';
 import { redactScript, addRedactionConfig, clip } from '@ap-town/redact';
 // Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
 redactScript();

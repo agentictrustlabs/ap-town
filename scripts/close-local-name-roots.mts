@@ -22,7 +22,7 @@
 import { createPublicClient, createWalletClient, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { agentNameRegistryAbi, namehash } from '@agenticprimitives/agent-naming';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '../deployments/index.js';
 import { TOWNS } from '../packages/town-model/src/towns.generated';
 import { redactScript } from '@ap-town/redact';
 // Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
