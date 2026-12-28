@@ -1,7 +1,7 @@
 # town-finality — the town chain's verified finality reader (QBFT commit seals checked here; see src/qbft.ts).
 #
 # The BARE name below is for `wrangler dev` only. `pnpm run deploy` refuses without `WRANGLER_ENV=<env>`.
-# No env is declared yet: a town gets its `[env.<town>]` block when its operator has replayed the chain and has the
+# A town gets its `[env.<town>]` block when its operator has replayed the chain and has the
 # profile below. That first deploy is a change on shared ground the owner approves.
 #
 #   CONTINUITY       — TownCheckpoint Durable Object: the verified head's high-water mark (progress, not a record)
@@ -46,4 +46,16 @@ FINALITY_PROFILE = '{"finality":"besu-qbft-v1","chainId":3432073,"genesisHash":"
 name = "CONTINUITY"
 class_name = "TownCheckpoint"
 [env.fr-town-2.triggers]
+crons = ["*/2 * * * *"]
+
+# Replayed from genesis through 9010 against the hn-town validator roster.
+[env.hn-town]
+name = "hn-town-finality"
+workers_dev = true
+[env.hn-town.vars]
+FINALITY_PROFILE = '{"finality":"besu-qbft-v1","chainId":3436996,"genesisHash":"0xb902196925e7a2470b9cb06330e2fea128dec858e939b138d9894084c9b3fe19","deploymentEpoch":"ep_dca0781823f96c45","validatorSetDigest":"0xa919e3052e296964d287a8de2dd3da643c38c3779ddab540a099c5456b2103da","validatorCount":2,"firstExcludedHeight":30000,"maxAgeMs":300000,"checkpoint":{"height":9010,"hash":"0xee7d4171b8f0f4b16cfbadfed52bbf8537f13c23975b1c665a4cb42b6a8e4d5e","stateRoot":"0x9045cc5bcb0a3f6948cbffc19207550e61b95fcf71a26e9fcd1f60025b30b875","timestamp":1798485006}}'
+[[env.hn-town.durable_objects.bindings]]
+name = "CONTINUITY"
+class_name = "TownCheckpoint"
+[env.hn-town.triggers]
 crons = ["*/2 * * * *"]

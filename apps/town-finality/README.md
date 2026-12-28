@@ -92,4 +92,4 @@ curl -s https://<host>/v1/head      # the verified head, or 503 with null
 pnpm --filter @ap-town/town-finality typecheck && pnpm --filter @ap-town/town-finality test
 ```
 
-Not deployed. `wrangler.toml` declares no town env yet.
+The `fr-town-2` and `hn-town` environments carry independent replayed checkpoints. Confirm the registered chain id, deployment epoch, validator roster and checkpoint against the town before the first deployment. Each Worker needs its own read-only `RPC_URL` secret. A profile response alone cannot establish a live head. Verify `/v1/head` against a fresh block after deployment.
