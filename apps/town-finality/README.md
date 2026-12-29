@@ -34,7 +34,7 @@ head is in memory only, is still held to `maxAgeMs` when given, and a refusal is
 Every check of the federation's verifier is kept:
 
 - the chain id, and the genesis header against the pinned genesis hash
-- the header shape of this profile: 21 fields through `requestsHash`, the QBFT mix hash, zero nonce, difficulty 1, zero base fee after genesis, canonical RLP extra data
+- the header shape of this profile: 21 fields through `requestsHash` (or the 20 before the fork that added it), the QBFT mix hash, zero nonce, difficulty 1, zero base fee after genesis, canonical RLP extra data
 - the validator roster in every block against the pinned set
 - no validator vote in any block
 - the block hash, recomputed without the seals and with round zero
@@ -49,7 +49,7 @@ The verifier checks the signed block commitment. It does not replay the EVM: a c
 
 ## The height cap
 
-Roster changes are not followed. A QBFT chain can change its validators by votes, which are tallied at each epoch boundary. The reader stops before `firstExcludedHeight`, and stops at any vote or roster change before that. Set `firstExcludedHeight` no higher than the chain's QBFT `epochlength` (30000 in town-builder's `generate-network.py`). Before the chain reaches it, the operator reassesses the deployment, replays again and renews the pins. Past the cap `verifiedHead()` answers `null` and everything that depends on it fails closed.
+Roster changes are not followed. A QBFT chain can change its validators by votes, which are tallied at each epoch boundary. The reader stops before `firstExcludedHeight`, and stops at any vote or roster change before that. Set `firstExcludedHeight` no higher than the chain's QBFT `epochlength` (30000 in town-builder's `generate-network.py`). Before the chain reaches it, the operator reassesses the deployment, replays again and renews the pins. A chain already past its first boundary (faithchain) is pinned after a full replay across every boundary so far, which proves no block ever carried a vote or another roster; its cap is then a date to look again, not the next boundary: the reader still refuses any vote or roster change at any height. Past the cap `verifiedHead()` answers `null` and everything that depends on it fails closed.
 
 ## What the operator pins (`FINALITY_PROFILE`)
 
@@ -71,7 +71,7 @@ RPC_URL=<reader address with a read token> pnpm --filter @ap-town/town-finality 
   --chain <id> --epoch <ep_…> [--to <height>] [--save <archive.ndjson>]
 ```
 
-The replay is read-only. It reads every header from genesis, checks each one as the sealed child of the one before, and prints the profile. `--save` keeps the headers, one JSON object a line; `AP_TOWN_ARCHIVE=<file> AP_TOWN_PROFILE='<json>' pnpm test` replays that file offline.
+For a long chain, `scripts/replay-parallel.mts` does the same in parts that must join exactly. The replay is read-only. It reads every header from genesis, checks each one as the sealed child of the one before, and prints the profile. `--save` keeps the headers, one JSON object a line; `AP_TOWN_ARCHIVE=<file> AP_TOWN_PROFILE='<json>' pnpm test` replays that file offline.
 
 ## Bindings and settings
 

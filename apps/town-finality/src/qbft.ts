@@ -26,8 +26,10 @@ export interface QbftProfile {
   /** `keccak256(rlp(validators))`, the validators in ascending address order (the order Besu writes in every block). */
   validatorSetDigest: Hex;
   validatorCount: number;
-  /** The reader stops before this height. Roster changes are not followed, so this is at most the chain's QBFT
-   *  epoch length unless the operator has reassessed the deployment. */
+  /** The reader stops before this height. Roster changes are not followed: a block that carries a validator vote or
+   *  another roster stops the reader wherever it is, so an epoch boundary passed without one changes nothing. This is
+   *  the operator's date to look again: the QBFT epoch length for a new chain, later once a full replay has crossed
+   *  boundaries (README "The height cap"). */
   firstExcludedHeight: number;
   /** A header is not a head once its block time is this old. */
   maxAgeMs: number;
@@ -99,7 +101,9 @@ export function qbftVerifier(pinned: QbftProfile) {
   const profile = parseProfile(pinned);
   const checkpoint: Readonly<Checkpoint> = Object.freeze({ ...profile.checkpoint, epoch: profile.deploymentEpoch });
 
-  // This profile supports only the 21-field header through requestsHash.
+  // This profile supports the 21-field header through requestsHash, and the 20-field header of the same chain's blocks
+  // from before the fork that added it (faithchain's first weeks). Which of the two a block is needs no height pinned:
+  // the block's hash and every commit seal are over the fields it has, so a field dropped or added fails the hash.
   // Besu 26.8.0 BlockHeader.writeTo, BftBlockHashing.serializeHeader and QbftExtraDataCodec.encode.
   function headerHash(h: RawHeader, extra: Hex) {
     check(!Object.hasOwn(h, 'blockAccessListHash') && !Object.hasOwn(h, 'slotNumber'), 'unsupported_header_fork');
@@ -108,7 +112,8 @@ export function qbftVerifier(pinned: QbftProfile) {
       bytes(h.transactionsRoot, 32), bytes(h.receiptsRoot, 32), bytes(h.logsBloom, 256),
       ...[h.difficulty, h.number, h.gasLimit, h.gasUsed, h.timestamp].map(scalar), extra,
       bytes(h.mixHash, 32), bytes(h.nonce, 8), scalar(h.baseFeePerGas), bytes(h.withdrawalsRoot, 32),
-      scalar(h.blobGasUsed), scalar(h.excessBlobGas), bytes(h.parentBeaconBlockRoot, 32), bytes(h.requestsHash, 32),
+      scalar(h.blobGasUsed), scalar(h.excessBlobGas), bytes(h.parentBeaconBlockRoot, 32),
+      ...(Object.hasOwn(h, 'requestsHash') ? [bytes(h.requestsHash, 32)] : []),
     ]));
   }
   function decode(h: RawHeader, height: number) {
