@@ -46,7 +46,7 @@ export function validateTown(raw: unknown): TownValidation {
   if (!c || typeof c.generation !== 'string') errors.push('chain.generation: a string');
   if (!c || !isUrl(c.rpc)) errors.push('chain.rpc: an https URL');
   if (c?.coin && (!/^0x[0-9a-fA-F]{40}$/.test(String(c.coin.address)) || typeof c.coin.symbol !== 'string' || !Number.isInteger(c.coin.decimals))) errors.push('chain.coin: { address, symbol, decimals }');
-  if (!c || typeof c.deployment !== 'string' || !/^[a-z][a-z0-9-]*$/.test(c.deployment)) errors.push('chain.deployment: the network key in @agenticprimitives/contracts/deployments');
+  if (!c || typeof c.deployment !== 'string' || !/^[a-z][a-z0-9-]*$/.test(c.deployment)) errors.push('chain.deployment: the operator\'s deployment key');
   // A chain whose names are rooted elsewhere (spec 440 §C) is a local table: it names the root town, which is not itself,
   // and it sells nothing — a coin beside it would be a second root under another name.
   if (c?.namesRootedAt !== undefined) {

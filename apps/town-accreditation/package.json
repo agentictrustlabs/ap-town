@@ -11,10 +11,10 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@agenticprimitives/attestations": "0.0.0-alpha.49",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
-    "@agenticprimitives/issuer-trust": "0.0.0-alpha.2",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.50",
+    "@agenticprimitives/attestations": "0.0.0-alpha.54",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.13",
+    "@agenticprimitives/issuer-trust": "0.0.0-alpha.7",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.55",
     "@ap-town/town-finality": "workspace:*",
     "viem": "2.52.2"
   },

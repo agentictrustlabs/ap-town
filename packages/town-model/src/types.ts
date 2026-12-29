@@ -15,8 +15,7 @@ export interface TownChain {
   generation: string;
   /** The chain's public RPC as the town serves it (the chain gateway). */
   rpc: string;
-  /** The chain's deployment in `@agenticprimitives/contracts/deployments` (e.g. `faithchain`) — the ONE source of
-   *  contract addresses for the town's services. Never copied into the manifest. */
+  /** Name of the operator's deployment record, e.g. `faithchain`. */
   deployment: string;
   /** The app coin names are bought with on this chain (spec 431), when any. */
   coin?: { address: string; symbol: string; decimals: number };
@@ -37,11 +36,7 @@ export interface TownChain {
    * not compile them. Read-only knowledge — it grants nothing.
    */
   namesTables?: NamingPeerRef[];
-  /**
-   * Addresses recorded on the chain AHEAD of the pinned `@agenticprimitives/contracts` release that will carry them —
-   * the same keys as the deployment document (`pricedSubregistries`, `namingFeeTreasury`, …). Merged over the
-   * package's document; removed from here once the pin catches up. A bridge, never a second source of truth.
-   */
+  /** In-place replacements for a local operator record, or a complete record for a Studio town. */
   deploymentOverlay?: Record<string, unknown>;
 }
 

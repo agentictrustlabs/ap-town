@@ -11,10 +11,10 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@agenticprimitives/audit": "1.0.0-alpha.50",
-    "@agenticprimitives/connect-auth": "1.0.0-alpha.50",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.50",
-    "@agenticprimitives/types": "1.0.0-alpha.50",
+    "@agenticprimitives/audit": "1.0.0-alpha.58",
+    "@agenticprimitives/connect-auth": "1.0.0-alpha.58",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.58",
+    "@agenticprimitives/types": "1.0.0-alpha.58",
     "@ap-town/redact": "workspace:*",
     "viem": "2.52.2"
   },

@@ -12,9 +12,9 @@ town: hopenet
 status: demo
 chain:
   id: 34349
-  generation: "4"   # deployments-hopechain.json contractsGeneration — spec 445 estate reset: a FRESH generation-4 deploy (2026-11-11)
+  generation: "4"   # deployments/hopechain.json contractsGeneration — spec 445 estate reset: a FRESH generation-4 deploy (2026-11-11)
   rpc: https://hopechain-rpc-gateway.agentkg.io
-  deployment: hopechain   # @agenticprimitives/contracts/deployments-hopechain.json
+  deployment: hopechain   # deployments/hopechain.json
   # No `coin`: the Sheqel and the priced roots are faithchain's (spec 440 §C — one universal namespace, rooted
   # there). This chain's naming contracts are its own LOCAL table, for the .estate and service names the
   # bootstrap needs. Nothing here sells a name.

@@ -21,7 +21,7 @@ import { createPublicClient, encodeFunctionData, http, keccak256, toBytes, type 
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { AgentAccountClient, buildExecuteBatchCallData, type ContractCall } from '@agenticprimitives/agent-account';
 import { buildDeclareAgentTypeCalls, buildTypedClaimCalls, generateClaimSecret, SUBREGISTRY_MIN_COMMIT_AGE_SECONDS, namehash, agentNameUniversalResolverAbi, agentProfileResolverTypeAbi } from '@agenticprimitives/agent-naming';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { CONTRACTS } from './lib/faithchain-contracts';
 import { redactScript, addRedactionConfig, clip } from '@ap-town/redact';
 // Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
 redactScript();
@@ -29,10 +29,10 @@ redactScript();
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';
 const RPC = process.env.RPC_URL ?? '';
 if (!RPC) throw new Error('RPC_URL (a chain-gateway URL with a write-capable token) is required');
-const CHAIN_ID = 34348;
+const CHAIN_ID = CONTRACTS.chainId;
 const KEY_FILE = '.townclerk-key.local.json';
 const OUT = 'operations/naming-service.faithchain.json';
-const d = getDeployments('faithchain') as unknown as Record<string, Address> & { permissionlessSubregistries: Record<string, Address> };
+const d = CONTRACTS as unknown as Record<string, Address> & { permissionlessSubregistries: Record<string, Address> };
 
 // 1. The clerk's key.
 let key: Hex;

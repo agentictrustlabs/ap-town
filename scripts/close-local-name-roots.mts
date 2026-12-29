@@ -13,7 +13,7 @@
  *
  * Without `--apply` it reads and prints only. It refuses a town that is not rooted elsewhere, a root the signer does not
  * own, and a root that is already closed (said, not re-sent). The key is the ROOT OWNER's — on hopechain the deployer
- * (`deployments-hopechain.json#deployer`); it is read from the environment and never written anywhere.
+ * (`deployments/hopechain.json#deployer`); it is read from the environment and never written anywhere.
  *
  * Which roots: the ones people and organizations claim (`me org team church circle household`). `.estate` and the
  * service roots (`svc treasury workspace registry`) are what the chain's bootstrap writes locally today (town.yaml) and
@@ -22,7 +22,7 @@
 import { createPublicClient, createWalletClient, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { agentNameRegistryAbi, namehash } from '@agenticprimitives/agent-naming';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { verifiedDeploymentOf } from '../deployments/verify';
 import { TOWNS } from '../packages/town-model/src/towns.generated';
 import { redactScript } from '@ap-town/redact';
 // Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
@@ -41,7 +41,7 @@ if (!rpc) throw new Error('RPC_URL (a chain-gateway URL with a write-capable tok
 const roots = (arg('roots') ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 if (!roots.length) throw new Error('--roots me,org,… is required (named explicitly, never defaulted)');
 
-const d = getDeployments(town.chain.deployment as Parameters<typeof getDeployments>[0]) as unknown as { agentNameRegistry: Address; deployer?: Address };
+const d = verifiedDeploymentOf(town) as unknown as { agentNameRegistry: Address; deployer?: Address };
 const chain = { id: town.chain.id, name: townId, nativeCurrency: { name: 'eth', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
 const pc = createPublicClient({ chain, transport: http(rpc) });
 

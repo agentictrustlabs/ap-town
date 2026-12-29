@@ -32,9 +32,15 @@ The contracts are the substrate's, not the town's — you deploy the same set ev
 `DeployRegistries.s.sol`, `AddTypedRoots.s.sol`, `AddAgentTypeRoots.s.sol`, `DeployPaymaster.s.sol`,
 `DeployPaymentEscrow.s.sol`, and the predicate/term scripts that follow them).
 
-The output is one **deployment record** — `deployments-<chain>.json`, published in the contracts package as
-`@agenticprimitives/contracts/deployments/<chain>` and addressed by CAIP-2 (`eip155-<id>`). That record is the one
-source of addresses for every estate, service and app in the town.
+The operator supplies the public deployment record. Studio puts the entire record in
+`chain.deploymentOverlay` in the town manifest. For the two existing towns, `deployments/hopechain.json`
+holds the demo record and `deployments/faithchain.json` holds unchanged public addresses. Faithchain's
+generation 5 replacements are in `towns/faithchain/town.yaml`. Read the combined record with
+`deploymentOf` in `deployments/index.ts`.
+
+`pnpm check:town` validates the chain and generation and derives the deployment epoch with
+`@agenticprimitives/contracts/deployment-epoch`. It rejects a conflicting epoch. Only the existing
+Hopechain demo can use generation 4.
 
 - **Never copy an address from prose**, including this file. Read it from the deployment record.
 - **Pin the generation.** `chain.generation` in the manifest says which contract generation the town runs. A fix
@@ -68,9 +74,10 @@ town: <chain>
 status: demo            # demo → live only after §2 and a service that answers
 chain:
   id: <id>
-  generation: "1"
+  generation: "5"
   rpc: https://<the town's gateway>
-  deployment: <chain>   # @agenticprimitives/contracts/deployments — the one source of addresses
+  deployment: <chain>
+  deploymentOverlay: { … }  # the full public deployment record from §1
   coin: { address: "0x…", symbol: "…", decimals: 6 }   # only if names are paid for (§5)
 accounts: { … }         # the accounts the town's resources live in — ids and labels, never a credential
 estates: []             # §7

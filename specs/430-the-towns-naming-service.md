@@ -255,8 +255,8 @@ guess or a second path (ADR-0013).
 ## 5. Where it runs
 
 `apps/naming`: a Worker (`faithchain-naming`, `names.faithnet.io`) that serves the API and the built app. Addresses
-come from `@agenticprimitives/contracts/deployments/<chain.deployment>`; the roots, estates and Homes from the town
-manifest. A second town on another chain is another `[env]` with another `TOWN`.
+come from the operator’s public deployment record through `deploymentOf` in `deployments/index.ts`. The town
+manifest lists the roots, estates and Homes. A second town on another chain is another `[env]` with another `TOWN`.
 
 ## 6. The integration kit
 
