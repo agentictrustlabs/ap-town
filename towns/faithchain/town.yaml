@@ -5,9 +5,33 @@ town: faithchain
 status: live
 chain:
   id: 34348
-  generation: "4"   # spec 445 estate reset (2026-11-11): faithchain re-deployed at generation 4; gen-1 agents are orphaned history
+  generation: "5"   # moved in place 2026-12-28 (Ring 0 spec 447): same accounts, names and records; these contracts were replaced
   rpc: https://rpc.faithnet.io
-  deployment: faithchain   # @agenticprimitives/contracts/deployments — the one source of addresses
+  deployment: faithchain   # @agenticprimitives/contracts/deployments holds what did not move; the overlay names what did
+  deploymentOverlay:
+    contractsGeneration: 5
+    agentAccountFactory: "0x8FE0d95a9CC678E8e9a89A1164a061594Af49bef"
+    agentAccountImplementation: "0xCEdf5b358D5c73c34ee41a56203Ff9FF78339eB1"
+    delegationManager: "0xce989BAc7A99F33d4101768F2B09AeA2a1358345"
+    approvedHashRegistry: "0x9126Ac933ED08b2057680c1FC19bC3E0707ebcdF"
+    custodyPolicy: "0x022410C20dF243843812124C695Fbb7C9E450Edb"
+    upgradeVoucher: "0x532f25663d2D08EAfE8beA312cd7e71c413478A1"
+    agenticGovernance: "0xa4cA2e203306bfe7aa94d5b789bc2D46f322f5ff"
+    timelockController: "0xa35081F5Da0940be40CD6e5b1004419A4A4BdE0c"
+    timelockAdmin: "0x23A1fE678a7971278852Fe4597009F35C15e0133"
+    allowedMethodsEnforcer: "0xd37fb3E8C74e2D3bed57fef089CF5DA676c5d596"
+    allowedTargetsEnforcer: "0xc06d148E6E993C229F6Ae9e979d07A988dF26fA4"
+    callDataHashEnforcer: "0x3aA35598240342ff4F1C9c688906DE9481544025"
+    digestBindingEnforcer: "0x283d25BeDB40e609959B5f8224Ba4afCe4D54884"
+    payloadClassesEnforcer: "0x6e27457f01052ea1a2BF5E0110FC2667cd85f8d5"
+    paymentEnforcer: "0xe34B69eeC41c7207De3053CBF90ae55F22A4CDD3"
+    paymentReceiptRegistry: "0x7F5f05C34d6A71f3Ae9DdB43eD3a70E1c2D17e9b"
+    quorumEnforcer: "0x35Bac16D6E398c24520f9764dac497F279DAfcE5"
+    timestampEnforcer: "0x76dF0b72503277A1e3569D99Dd0087DCA54729BD"
+    valueEnforcer: "0xb422febc2015a531Aa8956c3f8d29cab506E7299"
+    treasurySpendPolicy: "0xC9ffA99AcD1b5167660A7338C5E250feC6447403"
+    universalSignatureValidator: "0x325a3E9b40687d4Ef96Aa7637317739924598af1"
+    smartAgentPaymaster: "0x042797f43b78800C1Bd6F1a550222293D5Ce835F"
   coin: { address: "0xa14E4a9447607c1233DcE34dB6Ead47C094f6141", symbol: SHQ, decimals: 6 }   # Sheqel — names are bought with it (spec 431)
 
 # Spec 437 I4 — the accounts the town's resources live in (ids and labels only; tokens are the town agent's secrets) and,
@@ -248,6 +272,20 @@ services:
     hosts: [inference.faithnet.town, inference.faithnet.io]
     probe: https://inference.faithnet.town/healthz
     description: The town's model gateway (spec 434) — provider keys live on this Worker and nowhere else; it routes a call to a provider by budget and records the route it chose. It answers; it decides no authority.
+  - id: finality
+    kind: commons
+    repo: ap-town
+    app: apps/town-finality
+    worker: faithchain-finality
+    hosts: []   # reached by service binding only
+    description: Reads which block is final from the validators' own seals — what a credential check rests on.
+  - id: accreditation
+    kind: commons
+    repo: ap-town
+    app: apps/town-accreditation
+    worker: faithchain-accreditation
+    hosts: []   # reached by service binding only
+    description: Decides whether an issuer's credentials are accepted here, from the accreditations on this chain.
   - id: chain-gateway
     kind: commons
     repo: ap-town

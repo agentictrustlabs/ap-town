@@ -31,7 +31,8 @@ for (const town of towns) {
   const rec = join(ROOT, 'node_modules', '@agenticprimitives', 'contracts', `deployments-${town.chain.deployment}.json`);
   if (!existsSync(rec)) { console.warn(`check:town — ${town.town}: the pinned @agenticprimitives/contracts carries no deployments-${town.chain.deployment}.json; chain.generation "${town.chain.generation}" is unverified (bump the pin to a release that has it)`); continue; }
   const d = JSON.parse(readFileSync(rec, 'utf8')) as { chainId?: number; contractsGeneration?: number };
-  const recorded = String(d.contractsGeneration ?? 1);
+  // A chain moved in place says so in its overlay, which wins over the published record (apps/naming `deploymentOf`).
+  const recorded = String((town.chain.deploymentOverlay as { contractsGeneration?: number } | undefined)?.contractsGeneration ?? d.contractsGeneration ?? 1);
   if (d.chainId !== undefined && Number(d.chainId) !== town.chain.id) errors.push(`${town.town}: chain.id ${town.chain.id} but deployments-${town.chain.deployment}.json is chain ${d.chainId}`);
   if (recorded !== town.chain.generation) errors.push(`${town.town}: chain.generation "${town.chain.generation}" but deployments-${town.chain.deployment}.json records contractsGeneration ${recorded}`);
 }
