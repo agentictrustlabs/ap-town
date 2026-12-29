@@ -19,7 +19,7 @@
     "decimals": 6
   },
   "namingFeeTreasury": "0x5164169e420826ab86eAC21F53dd919aAC176506",
-  "namingInitializer": "0x1fcd93189311bedE20a02592cC83f31199A303bF",
+  "namingInitializer": "0x23A1fE678a7971278852Fe4597009F35C15e0133",
   "namingServiceAgent": "0x0216DA5dA3B2d85e21d9deF813Bd8082802d7693",
   "ontologyTermRegistry": "0x5ffc1F2a8002DCb0d38CcC0c9F9454c7B0ed867C",
   "permissionlessSubregistries": {
