@@ -47,3 +47,16 @@ name = "CONTINUITY"
 class_name = "TownCheckpoint"
 [env.fr-town-2.triggers]
 crons = ["*/2 * * * *"]
+
+# faithchain (Faithnet's town). Pinned 2026-12-28 after a full replay of blocks 1 to 226700 (scripts/replay-parallel.mts):
+# four validators in every block, no vote in any. The cap is a date to look again, not an epoch boundary (README).
+[env.faithchain]
+name = "faithchain-finality"
+workers_dev = true
+[env.faithchain.vars]
+FINALITY_PROFILE = '{"finality":"besu-qbft-v1","chainId":34348,"genesisHash":"0xd495f81c0e74f7c50756ac8c11e84515fd85a9265709c86f2a91e18c365112ab","deploymentEpoch":"ep_63aeacc145f88b42","validatorSetDigest":"0xa08fe877adccb574c42bd761eb135ef8f3aef06c8ac32a30a39b1bcf2107f700","validatorCount":4,"firstExcludedHeight":2000000,"maxAgeMs":300000,"checkpoint":{"height":226700,"hash":"0x0078c50c0a128c45aac91ca5deb317041be1ba234693d34966e417c97e7ffe61","stateRoot":"0xaf2b2d835f80fae4f6f947083a5db11654e0a109036f960d2ec1608b7b3a027e","timestamp":1798496766}}'
+[[env.faithchain.durable_objects.bindings]]
+name = "CONTINUITY"
+class_name = "TownCheckpoint"
+[env.faithchain.triggers]
+crons = ["*/2 * * * *"]

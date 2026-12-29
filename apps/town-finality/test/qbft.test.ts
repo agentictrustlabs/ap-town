@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { fromRlp, keccak256, numberToHex, toRlp, zeroHash, type Hex } from 'viem';
 import { parseProfile, qbftVerifier, type Checkpoint, type HeaderReader, type QbftProfile } from '../src/qbft';
 import headers from './town-headers.json';
+import faithchain from './faithchain-headers.json';
 
 const { genesis, roundOne, checkpoint: first, next, after } = headers;
 const EPOCH = 'ep_c7b8e40c8ce63342';
@@ -132,4 +133,21 @@ it('replays from genesis only over consecutive sealed blocks', async () => {
   expect(out.seals).toBe(2);
   await expect(v.replay(read, 2, () => now)).rejects.toThrow();
   await expect(v.replay({ ...read, chainId: async () => '0x1' }, 1, () => now)).rejects.toThrow('wrong_chain');
+});
+
+// faithchain (34348): its first blocks are from before the fork that added `requestsHash`, and it is long past its
+// first validator epoch (30000).
+it('checks a chain whose first blocks have the older header, and heights past an epoch boundary', async () => {
+  const p: QbftProfile = { finality: 'besu-qbft-v1', chainId: faithchain.chainId, genesisHash: faithchain.genesis.hash as Hex, deploymentEpoch: 'ep_63aeacc145f88b42',
+    validatorSetDigest: '0xa08fe877adccb574c42bd761eb135ef8f3aef06c8ac32a30a39b1bcf2107f700', validatorCount: 4, firstExcludedHeight: 2_000_000, maxAgeMs: 300_000,
+    checkpoint: { height: 1, hash: faithchain.one.hash as Hex, stateRoot: faithchain.one.stateRoot as Hex, timestamp: Number(faithchain.one.timestamp) } };
+  const q = qbftVerifier(p), set = q.checkGenesis(faithchain.genesis), at = Number(faithchain.recent.timestamp);
+  expect(faithchain.one).not.toHaveProperty('requestsHash');
+  const one = await q.checkBlock(faithchain.one, 1, set, at);
+  expect((await q.successor(one, faithchain.two, set, at)).height).toBe(2);
+  expect((await q.checkBlock(faithchain.recent, 226_700, set, at)).height).toBe(226_700);
+  // The hash covers which fields a block has: one added to an old block, or taken from a new one, is refused.
+  await expect(q.checkBlock({ ...faithchain.one, requestsHash: faithchain.recent.requestsHash }, 1, set, at)).rejects.toThrow('block_hash_mismatch');
+  const { requestsHash: _, ...without } = faithchain.recent;
+  await expect(q.checkBlock(without, 226_700, set, at)).rejects.toThrow('block_hash_mismatch');
 });

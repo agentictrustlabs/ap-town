@@ -1,6 +1,6 @@
 /**
  * Spec 387 §3 — THE GATEWAY'S SESSION WIRES: gateway.svc → the key only the gateway Worker holds, pinned to
- * `harness.ask` and nothing else, pinned to ONE RECEIVING AGENT, timestamp-bounded, signed by the agent's custodian
+ * the two message methods it calls (`METHODS`) and nothing else, pinned to ONE RECEIVING AGENT, timestamp-bounded, signed by the agent's custodian
  * (alice, who chartered it) through the Home. Revocable on chain by her at any moment; rotation = a new wire, never
  * a config edit.
  *
@@ -21,7 +21,6 @@
  */
 import { buildCaveat, encodeAllowedMethodsTerms, encodeAllowedTargetsTerms, encodeTimestampTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { checkSessionWireShape, delegationToWire, skillSelector } from '@agenticprimitives/a2a';
-import { STANDARD_SURFACE_SKILL } from '@agenticprimitives/a2a/standard';
 import { toHex, type Address, type Hex } from 'viem';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { redactScript, addRedactionConfig, envFilePairs, clip } from '@ap-town/redact';
@@ -31,11 +30,12 @@ redactScript();
 const HOME = 'https://www.faithnet.me';
 const CHAIN = 34348;
 // faithchain (Ring 0 deployments-faithchain.json) — the gateway agent's chain.
-const DM = '0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490' as Address;
-const TIMESTAMP = '0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293' as Address;
-const ALLOWED_METHODS = '0x2d1C7730D29Ba8aEE1D02f59eF0BBE88b439560e' as Address;
-const ALLOWED_TARGETS = '0x8421F81d4F5f7f64F2e518d8b2a12ef4C1d11088' as Address;
-const ENV = 'apps/discovery-connector/.env.gateway.local';
+const DM = '0xce989BAc7A99F33d4101768F2B09AeA2a1358345' as Address;
+const TIMESTAMP = '0x76dF0b72503277A1e3569D99Dd0087DCA54729BD' as Address;
+const ALLOWED_METHODS = '0xd37fb3E8C74e2D3bed57fef089CF5DA676c5d596' as Address;
+const ALLOWED_TARGETS = '0xc06d148E6E993C229F6Ae9e979d07A988dF26fA4' as Address;
+const ENV = process.env.GATEWAY_ENV_FILE ?? 'apps/discovery-connector/.env.gateway.local';
+const METHODS = ['a2a.SendMessage', 'a2a.GetTask'] as const;
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const TARGET = (arg('target') ?? '').toLowerCase() as Address;
 const DAYS = Number(arg('days') ?? 365);
@@ -44,7 +44,7 @@ if (!/^0x[0-9a-f]{40}$/.test(TARGET) || !Number.isFinite(DAYS) || DAYS <= 0) {
   process.exit(2);
 }
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: clip(t, 250) }; } };
-const note = JSON.parse(readFileSync('demo/gateway.faithnet.json', 'utf8')) as { service: { name: string; sa: Address } };
+const note = JSON.parse(readFileSync(process.env.GATEWAY_NOTE ?? 'demo/gateway.faithnet.json', 'utf8')) as { service: { name: string; sa: Address } };
 addRedactionConfig(envFilePairs(readFileSync(ENV, 'utf8')));
 const env = Object.fromEntries(readFileSync(ENV, 'utf8').split('\n').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
 const key = (env.GATEWAY_EOA ?? '').toLowerCase() as Address;
@@ -63,19 +63,19 @@ const d: Delegation = {
     buildCaveat(TIMESTAMP, encodeTimestampTerms(0, validUntil)),
     // THE TARGET: the one receiving agent this wire is a credential at. Its gate reads this caveat on every request.
     buildCaveat(ALLOWED_TARGETS, encodeAllowedTargetsTerms([TARGET])),
-    // ONE skill: asking. Never the any-skill sentinel.
-    buildCaveat(ALLOWED_METHODS, encodeAllowedMethodsTerms([skillSelector(STANDARD_SURFACE_SKILL)])),
+    // The message methods the gateway calls, each named: a receiving agent checks the one in the request (ap-home, 2026-12-22).
+    buildCaveat(ALLOWED_METHODS, encodeAllowedMethodsTerms(METHODS.map((m) => skillSelector(m)))),
   ],
 };
 const ref = hashDelegation(d, CHAIN, DM);
 d.signature = await sign(ref);
 const wire = delegationToWire(d);
 // The same shape check the receiving agent's gate runs on every request — refused here, before anything is written.
-const refused = checkSessionWireShape(wire, { timestamp: TIMESTAMP, allowedMethods: ALLOWED_METHODS, allowedTargets: ALLOWED_TARGETS }, Math.floor(Date.now() / 1000), { target: TARGET, skill: STANDARD_SURFACE_SKILL });
+const refused = checkSessionWireShape(wire, { timestamp: TIMESTAMP, allowedMethods: ALLOWED_METHODS, allowedTargets: ALLOWED_TARGETS }, Math.floor(Date.now() / 1000), { target: TARGET, skill: METHODS[0] });
 if (refused) { console.error(`the wire's shape is refused: ${refused} — nothing written`); process.exit(1); }
 const b64 = Buffer.from(JSON.stringify(wire)).toString('base64url');
 const suffix = TARGET.slice(2);
 const WIRE_VAR = `GATEWAY_SESSION_WIRE_${suffix}`; const REF_VAR = `GATEWAY_WIRE_REF_${suffix}`;
 const lines = readFileSync(ENV, 'utf8').split('\n').filter((l) => l && !l.startsWith('GATEWAY_AGENT=') && !l.startsWith(`${WIRE_VAR}=`) && !l.startsWith(`${REF_VAR}=`));
 writeFileSync(ENV, [...lines, `GATEWAY_AGENT=${SVC}`, `${WIRE_VAR}=${b64}`, `${REF_VAR}=${ref}`].join('\n') + '\n');
-console.log(`✓ session wire ${ref}\n  ${note.service.name} ${SVC} → ${key}, pinned to "${STANDARD_SURFACE_SKILL}" at ${TARGET} only, ${DAYS} days — written to ${ENV} as ${WIRE_VAR}\n  next: put ${WIRE_VAR} on the Worker as a secret of that name (each env that runs the gateway)`);
+console.log(`✓ session wire ${ref}\n  ${note.service.name} ${SVC} → ${key}, pinned to ${METHODS.join(", ")} at ${TARGET} only, ${DAYS} days — written to ${ENV} as ${WIRE_VAR}\n  next: put ${WIRE_VAR} on the Worker as a secret of that name (each env that runs the gateway)`);

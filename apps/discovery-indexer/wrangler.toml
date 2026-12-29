@@ -58,9 +58,9 @@ DISCOVERY_REGISTRY_ID = "urn:ap:registry:faithnet-agents"
 # (spec 429 §5 — never the estate runtime's relay). The Worker refuses to run without them; it has no chain default.
 WATCH_MAX_BLOCKS = "20000"
 # Spec 413 — a shelf release signed under an agent's DEL-001 session leaf is verified against these (deployments-faithchain.json).
-DELEGATION_MANAGER = "0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490"
-UNIVERSAL_SIGNATURE_VALIDATOR = "0x0B4B34b21a4E396489344cDFEe1d15F3EDE7AE4E"
-TIMESTAMP_ENFORCER = "0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293"
+DELEGATION_MANAGER = "0xce989BAc7A99F33d4101768F2B09AeA2a1358345"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x325a3E9b40687d4Ef96Aa7637317739924598af1"
+TIMESTAMP_ENFORCER = "0x76dF0b72503277A1e3569D99Dd0087DCA54729BD"
 LANE_ROUTES = "edge.faithnet.io=LANE_FAITHNET_1,demo-edge-faithnet.richardpedersen3.workers.dev=LANE_FAITHNET_1,*.faithnet.ai=LANE_FAITHNET_2,isl-1-edge.richardpedersen3.workers.dev=LANE_ISL_1_1,isl-1-runtime.richardpedersen3.workers.dev=LANE_ISL_1_2,coach-assist-edge.richardpedersen3.workers.dev=LANE_COACH_ASSIST_1,coach-assist-runtime.richardpedersen3.workers.dev=LANE_COACH_ASSIST_2"  # town:lanes
 
 [env.faithnet.triggers]
@@ -141,9 +141,9 @@ CHAIN_ID = "34349"
 NAME_REGISTRY = "0x3DBf8B380FBeE9fF2C9669A763ca4Be6A03E989c"
 RESOLVER = "0xd51aBA0438c93dFf06d2FAe07787d3397b999122"
 NAME_RESOLVER = "0x9B34F1eEcbF53A93C6EFB3fCa24FfEAAf67d9044"
-PROFILE_RESOLVER = "0x17DD386Ecd2844494F96C8829685E4ffde0DF9fd"
-RELATIONSHIP = "0x147Bfc8736cC01566896442dac46499987C21E0d"
-ATTESTATION_REGISTRY = "0x79347E0FB5958Adc70C59F46808D32216e90d4e1"
+PROFILE_RESOLVER = "0xe34B69eeC41c7207De3053CBF90ae55F22A4CDD3"
+RELATIONSHIP = "0xb422febc2015a531Aa8956c3f8d29cab506E7299"
+ATTESTATION_REGISTRY = "0x042797f43b78800C1Bd6F1a550222293D5Ce835F"
 REGISTRY = ""
 TLDS = "me,org,team,svc,workspace,treasury,registry,church,circle"  # town:roots
 DISCOVERY_REGISTRY_ID = "urn:ap:registry:hopenet-agents"

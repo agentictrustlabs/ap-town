@@ -24,7 +24,7 @@ import { parseAgentName } from '@agenticprimitives/agent-naming';
 import { createPublicClient, http, toHex, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { CONTRACTS as contracts } from '@agenticprimitives/contracts/deployments/faithchain';
+import { CONTRACTS as contracts } from './lib/faithchain-contracts';
 import { redactScript, addRedactionConfig, envFilePairs, clip } from '@ap-town/redact';
 // Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
 redactScript();
