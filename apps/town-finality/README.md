@@ -24,7 +24,7 @@ A consumer does what ap-federation's TRUST does:
 3. Pin every contract and code read to the block's hash (EIP-1898, `requireCanonical: true`).
 4. After its reads, require the block to still be the canonical block at its height.
 
-`src/adapter.ts` has the types and `verifiedBlockReader(finality, reader, epoch?)`. It answers a viem-style `getBlock({ blockTag: 'finalized' | 'latest' })` from `verifiedHead()` and does step 2. Both tags give the verified head, because a QBFT block is final when it is sealed. The file imports nothing, so another repository can copy it.
+The [town client](../../packages/town-client/README.md) exports the types and `verifiedBlockReader(finality, reader, epoch?)` from `@ap-town/town-client/finality`. It answers a viem-style `getBlock({ blockTag: 'finalized' | 'latest' })` from `verifiedHead()` and does step 2. Both tags give the verified head, because a QBFT block is final when it is sealed. The Worker keeps its existing `src/adapter.ts` entry point as a re-export.
 
 ## What is checked
 
