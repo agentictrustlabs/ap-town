@@ -35,6 +35,8 @@ describe('deploymentOf', () => {
     expect(d).toMatchObject({
       chainId: 34348, contractsGeneration: 5, deploymentEpoch: 'ep_63aeacc145f88b42',
       agentNameRegistry: '0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC',
+      // AgentNameRegistry.initializer() at Faithchain block 228233. The deployment epoch does not cover this field.
+      namingInitializer: '0x23A1fE678a7971278852Fe4597009F35C15e0133',
       agentAccountFactory: faithchain.chain.deploymentOverlay!.agentAccountFactory,
       delegationManager: faithchain.chain.deploymentOverlay!.delegationManager,
     });
