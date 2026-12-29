@@ -2,7 +2,8 @@
 // the app directory exists, one of its wrangler environments deploys exactly that Worker name, and the hosts the
 // manifest lists are the custom domains that environment claims. A manifest that disagrees with the deployables is a
 // manifest that lies to the portal (spec 429 D6).
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { verifiedDeploymentOf } from '../deployments/verify';
 import { join } from 'node:path';
 import { loadTowns, ROOT } from './load-towns';
 import { wranglerFacts } from './wrangler-facts';
@@ -23,18 +24,11 @@ for (const town of towns) {
     for (const r of routes) if (!s.hosts.includes(r)) errors.push(`${at}: Worker ${s.worker} claims ${r}, which the manifest does not list`);
   }
 }
-// The declared contract generation is the deployment record's, never a number somebody remembered: a runtime declared
-// generation 1 on a chain whose enforcers were deployed at generation 3 saw `BadArgsLength` on every narrow wire. The
-// record is the pinned `@agenticprimitives/contracts` release's `deployments-<deployment>.json`; a pin that does not carry
-// the chain's record yet is said, not failed — the mismatch is the finding, the absence is a pin to bump.
+// Validate what the Worker and operator scripts actually read, including any in-place replacements.
+// The SDK now derives the deployment epoch from operator data and no longer ships chain-specific records.
 for (const town of towns) {
-  const rec = join(ROOT, 'node_modules', '@agenticprimitives', 'contracts', `deployments-${town.chain.deployment}.json`);
-  if (!existsSync(rec)) { console.warn(`check:town — ${town.town}: the pinned @agenticprimitives/contracts carries no deployments-${town.chain.deployment}.json; chain.generation "${town.chain.generation}" is unverified (bump the pin to a release that has it)`); continue; }
-  const d = JSON.parse(readFileSync(rec, 'utf8')) as { chainId?: number; contractsGeneration?: number };
-  // A chain moved in place says so in its overlay, which wins over the published record (apps/naming `deploymentOf`).
-  const recorded = String((town.chain.deploymentOverlay as { contractsGeneration?: number } | undefined)?.contractsGeneration ?? d.contractsGeneration ?? 1);
-  if (d.chainId !== undefined && Number(d.chainId) !== town.chain.id) errors.push(`${town.town}: chain.id ${town.chain.id} but deployments-${town.chain.deployment}.json is chain ${d.chainId}`);
-  if (recorded !== town.chain.generation) errors.push(`${town.town}: chain.generation "${town.chain.generation}" but deployments-${town.chain.deployment}.json records contractsGeneration ${recorded}`);
+  try { verifiedDeploymentOf(town); }
+  catch (error) { errors.push(`${town.town}: ${error instanceof Error ? error.message : String(error)}`); }
 }
 // ONE ROOT (ap-federation spec 440 §C1). A town whose names are rooted at another town names a town that exists, that is
 // itself a root (no chain of roots), and that runs a naming service this town's can ask — otherwise "rooted at" is a

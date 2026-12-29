@@ -92,4 +92,6 @@ curl -s https://<host>/v1/head      # the verified head, or 503 with null
 pnpm --filter @ap-town/town-finality typecheck && pnpm --filter @ap-town/town-finality test
 ```
 
-Not deployed. `wrangler.toml` declares no town env yet.
+The Worker has separate profiles in `wrangler.toml` for `fr-town-2` (AP1), `hn-town` (AP3) and `faithchain`.
+Each has its own checkpoint, validator digest and deployment epoch. Compare the selected profile with your replay
+before a deployment. The operator sets `RPC_URL` separately for each environment.

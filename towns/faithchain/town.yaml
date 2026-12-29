@@ -7,7 +7,7 @@ chain:
   id: 34348
   generation: "5"   # moved in place 2026-12-28 (Ring 0 spec 447): same accounts, names and records; these contracts were replaced
   rpc: https://rpc.faithnet.io
-  deployment: faithchain   # @agenticprimitives/contracts/deployments holds what did not move; the overlay names what did
+  deployment: faithchain   # deployments/faithchain.json holds the unchanged addresses. The overlay names replacements.
   deploymentOverlay:
     contractsGeneration: 5
     agentAccountFactory: "0x8FE0d95a9CC678E8e9a89A1164a061594Af49bef"

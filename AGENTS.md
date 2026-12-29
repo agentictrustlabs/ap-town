@@ -20,9 +20,10 @@ restate a rule in your own words (ADR-0063 §8).
 | Coordination (between agents, discovery, capability level) vs orchestration (within agent, SKILL.md + tools) | `@agenticprimitives/devkit/rules/coordination-vs-orchestration.md` · `.cursor/rules/coordination-vs-orchestration.mdc` | `sha256:f27549392401…` |
 | A demo person SA is never also their organization SA (ADR-0046) | `@agenticprimitives/devkit/rules/demo-person-org-distinct.md` · `.cursor/rules/demo-person-org-distinct.mdc` | `sha256:533f89b8c8e5…` |
 | Keep external registry integrations out of primitive packages | `@agenticprimitives/devkit/rules/external-registry-integrations.md` · `.cursor/rules/external-registry-integrations.mdc` | `sha256:1e23b29977d0…` |
-| The root CLAUDE.md hard rules (canonical identifier, no silent fallbacks, generic packages, web → A2A, vault is the record) | `@agenticprimitives/devkit/rules/hard-rules.md` | `sha256:443a34a33287…` |
+| The root CLAUDE.md hard rules (canonical identifier, no silent fallbacks, generic packages, web → A2A, vault is the record) | `@agenticprimitives/devkit/rules/hard-rules.md` | `sha256:d58218497104…` |
 | Define the capability model once; UX behaviour and agent surfaces are generated from it (specs 354/355/359) | `@agenticprimitives/devkit/rules/one-capability-model-generates-both.md` | `sha256:50d46f01e41c…` |
 | Domain relationships live in the ontology T-box, not in prompts or app tables (spec 355) | `@agenticprimitives/devkit/rules/ontology-drives-behavior.md` · `.cursor/rules/ontology-drives-behavior.mdc` | `sha256:1324bb1aec2d…` |
+| readiness-by-automated-audit | `@agenticprimitives/devkit/rules/readiness-by-automated-audit.md` | `sha256:1c956c00f45a…` |
 | service-agent-birthrights | `@agenticprimitives/devkit/rules/service-agent-birthrights.md` | `sha256:0a1601d625aa…` |
 | Service agents sign with a DELEGATE key under a ceremony-minted wire — never custody the identity they act as (ADR-0019) | `@agenticprimitives/devkit/rules/service-agent-signing.md` · `.cursor/rules/service-agent-signing.mdc` | `sha256:3e72aeb79c7d…` |
 | Capability as canonical noun; qualify every standards-specific "skill" (ADR-0050, ADR-0051) | `@agenticprimitives/devkit/rules/skill-terminology.md` · `.cursor/rules/skill-terminology.mdc` | `sha256:c28873bc0594…` |

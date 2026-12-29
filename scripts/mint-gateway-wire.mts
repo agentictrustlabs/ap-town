@@ -23,17 +23,17 @@ import { buildCaveat, encodeAllowedMethodsTerms, encodeAllowedTargetsTerms, enco
 import { checkSessionWireShape, delegationToWire, skillSelector } from '@agenticprimitives/a2a';
 import { toHex, type Address, type Hex } from 'viem';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { CONTRACTS } from './lib/faithchain-contracts';
 import { redactScript, addRedactionConfig, envFilePairs, clip } from '@ap-town/redact';
 // Everything this script prints, and any failure it does not catch, passes the one redaction rule (fix-up 5).
 redactScript();
 
 const HOME = 'https://www.faithnet.me';
-const CHAIN = 34348;
-// faithchain (Ring 0 deployments-faithchain.json) — the gateway agent's chain.
-const DM = '0xce989BAc7A99F33d4101768F2B09AeA2a1358345' as Address;
-const TIMESTAMP = '0x76dF0b72503277A1e3569D99Dd0087DCA54729BD' as Address;
-const ALLOWED_METHODS = '0xd37fb3E8C74e2D3bed57fef089CF5DA676c5d596' as Address;
-const ALLOWED_TARGETS = '0xc06d148E6E993C229F6Ae9e979d07A988dF26fA4' as Address;
+const CHAIN = CONTRACTS.chainId;
+const DM = CONTRACTS.delegationManager as Address;
+const TIMESTAMP = CONTRACTS.timestampEnforcer as Address;
+const ALLOWED_METHODS = CONTRACTS.allowedMethodsEnforcer as Address;
+const ALLOWED_TARGETS = CONTRACTS.allowedTargetsEnforcer as Address;
 const ENV = process.env.GATEWAY_ENV_FILE ?? 'apps/discovery-connector/.env.gateway.local';
 const METHODS = ['a2a.SendMessage', 'a2a.GetTask'] as const;
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
