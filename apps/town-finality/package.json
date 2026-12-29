@@ -16,6 +16,7 @@
     "replay": "tsx scripts/replay.mts"
   },
   "dependencies": {
+    "@ap-town/town-client": "workspace:*",
     "viem": "2.52.2"
   },
   "devDependencies": {

@@ -97,6 +97,7 @@ The rules every town's naming service enforces ([spec 430](specs/430-the-towns-n
 | Path | What |
 | --- | --- |
 | `apps/*` | the town's deployables, each with its own `wrangler.toml` and an `[env.<town>]` per town |
+| [`packages/town-client`](packages/town-client/README.md) | dependency-free descriptor types, canonical JSON and verified block reads for Node and Workers |
 | `packages/town-model` | the manifest schema, validator, the four signals, the generators |
 | `packages/town-scene` | the town, drawn: the isometric SVG renderer and the people-and-places shapes |
 | `packages/town-ui` | what the town's web apps share: router, fetch hook, base styles |
