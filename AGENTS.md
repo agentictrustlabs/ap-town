@@ -29,6 +29,6 @@ restate a rule in your own words (ADR-0063 §8).
 | Capability as canonical noun; qualify every standards-specific "skill" (ADR-0050, ADR-0051) | `@agenticprimitives/devkit/rules/skill-terminology.md` · `.cursor/rules/skill-terminology.mdc` | `sha256:c28873bc0594…` |
 | Prefer vault-backed authority and standards-based ontology patterns | `@agenticprimitives/devkit/rules/vault-and-ontology.md` · `.cursor/rules/vault-and-ontology.mdc` | `sha256:825116963a48…` |
 | vault-is-the-record-apps-hold-references | `@agenticprimitives/devkit/rules/vault-is-the-record-apps-hold-references.md` | `sha256:e6a6e859a160…` |
-| Vault records are ontology-shaped: record keys bind to T-box classes by IRI | `@agenticprimitives/devkit/rules/vault-records-are-ontology-shaped.md` | `sha256:6a739d1a10d5…` |
+| Vault records are ontology-shaped: record keys bind to T-box classes by IRI | `@agenticprimitives/devkit/rules/vault-records-are-ontology-shaped.md` | `sha256:f7fe167c831f…` |
 
 <!-- /ap:rules -->

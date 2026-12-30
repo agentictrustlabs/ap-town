@@ -12,8 +12,8 @@
   },
   "dependencies": {
     "@ap-town/redact": "workspace:*",
-    "@agenticprimitives/delegation": "1.0.0-alpha.58",
-    "@agenticprimitives/model-gateway": "0.0.0-alpha.35",
+    "@agenticprimitives/delegation": "1.0.0-alpha.59",
+    "@agenticprimitives/model-gateway": "0.0.0-alpha.36",
     "@agenticprimitives/orchestration-anthropic": "0.0.0-alpha.17",
     "@agenticprimitives/orchestration-openai-compat": "0.0.0-alpha.18",
     "viem": "2.52.2"
