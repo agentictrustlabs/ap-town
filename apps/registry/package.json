@@ -14,11 +14,11 @@
   "dependencies": {
     "@ap-town/redact": "workspace:*",
     "@agenticprimitives/registry-kit": "0.0.0-alpha.36",
-    "@agenticprimitives/types": "1.0.0-alpha.58",
+    "@agenticprimitives/types": "1.0.0-alpha.59",
     "@noble/hashes": "2.2.0",
     "hono": "4.13.0",
     "viem": "2.52.2",
-    "@agenticprimitives/a2a": "0.0.0-alpha.60"
+    "@agenticprimitives/a2a": "0.0.0-alpha.61"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260605.1",

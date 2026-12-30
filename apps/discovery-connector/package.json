@@ -15,7 +15,7 @@
     "@ap-town/redact": "workspace:*",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.6",
     "hono": "4.13.0",
-    "@agenticprimitives/a2a": "0.0.0-alpha.60",
+    "@agenticprimitives/a2a": "0.0.0-alpha.61",
     "viem": "2.52.2"
   },
   "devDependencies": {
