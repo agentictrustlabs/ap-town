@@ -3,6 +3,8 @@
 // Spec 436 §6 — every request is also ONE SAMPLE into the ops rollup (`ChainOpsDO`): who (the token's app, its estate
 // and kind), what (the method), how it went, how long the upstream took — served at `GET /ops/summary` for the Pulse.
 import { isAllowed, isWrite, CACHE_TTL_S, injectEstimateGasCap, type Rpc } from './config';
+import { sendAndWait } from './sync';
+const SYNC_METHOD = 'eth_sendRawTransactionSync';
 import { publicRefusal, publicTargets } from './public';
 import type { Sample } from './ops';
 import { withRedaction } from '@ap-town/redact';
@@ -178,6 +180,8 @@ export default withRedaction({
       if (calls.length === 0 || calls.length > 50) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'batchShape' })]); return err(null, -32600, 'empty or oversized batch'); }
       for (const c of calls) if (typeof c?.method !== 'string' || !isAllowed(c.method)) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(c?.id ?? null, -32601, `method not permitted: ${c?.method}`, 403); }
       if (!bearer) { const why = publicRefusal(calls, targets); if (why) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'disallowedMethod' })]); return err(calls[0]?.id ?? null, -32601, why, 403); } }
+      // The send that waits is answered by the gateway itself, one to a request: in a batch it would hold the others.
+      if (Array.isArray(body) && calls.some((c) => c.method === SYNC_METHOD)) { record(env, ctx, [sampleOf(rec, calls, { outcome: 'denied', denied: 'batchShape' })]); return err(calls[0]?.id ?? null, -32600, SYNC_METHOD + ': one call per request'); }
       const reads = calls.filter(c => !isWrite(c.method)).length, writes = calls.length - reads;
       const rl = bucketOf(env.RATE, rec.app, env.CHAIN_REGION);
       const { app, readRps, writeRps } = rec;
@@ -202,6 +206,13 @@ export default withRedaction({
           if (!j.error && j.result != null) ctx.waitUntil(caches.default.put(key, new Response(await res.clone().text(), { headers: { 'cache-control': `max-age=${ttl}` } })));
           const h = new Headers(res.headers); h.set('x-cache', 'MISS'); return new Response(res.body, { status: res.status, headers: h });
         }
+      }
+      if (!Array.isArray(body) && body.method === SYNC_METHOD) {
+        const t0 = Date.now();
+        const res = await timed('chain', sendAndWait(body, (b) => forward(env, b)));
+        const j = await res.clone().json().catch(() => null) as { error?: unknown } | null;
+        record(env, ctx, [sampleOf(rec, calls, { outcome: j && !j.error ? 'forwarded' : 'upstreamError', upstreamMs: Date.now() - t0, gasCapInjected })]);
+        return res;
       }
       const t0 = Date.now();
       const res = await timed('chain', forward(env, body));
