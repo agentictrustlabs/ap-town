@@ -2,6 +2,15 @@
 // the chains and their contracts, the root documents and their digests, where link documents are fetched, and each
 // accreditor's status origin and status signer. A setting that does not parse, or a root document that does not hash
 // to its pinned digest, stops the service: it answers nothing rather than something weaker.
+//
+// ANCHORS, NOT MEMBERS (`ACCREDITATION_ANCHORS`). A town signs one root authorization per estate, and every estate's
+// accreditor has a status signer of its own. Pinning each of them here made this service's settings grow with the
+// town (one Cloudflare setting holds about three estates) and meant a deploy of a shared service for every estate.
+// With anchors the operator pins the ROOT ACCOUNTS instead: a root document is fetched by the digest asked about and
+// used only when it hashes to that digest and its issuer is a pinned root account (the walk then checks its
+// signature at that account, as for any root); an accreditor's status origin is the one in the links it signed, and
+// its status signer is fetched from that origin and proven on chain exactly as a pinned one is. A pinned root or
+// accreditor still wins, and a denied one is never used. See README, "Anchors".
 import { rootAuthorizationDigest, validateRootAuthorization, type RootAuthorizationV1 } from '@agenticprimitives/verifiable-credentials';
 import type { Address } from 'viem';
 import type { Hex32 } from './question.js';
@@ -40,6 +49,20 @@ export interface Settings {
   documents: readonly string[];
   /** By lowercase CAIP-10 account. */
   accreditors: ReadonlyMap<string, AccreditorSetting>;
+  /** Absent: only what is pinned above is trusted. */
+  anchors?: Anchors;
+}
+
+export interface Anchors {
+  /** Lowercase CAIP-10 accounts. A root document issued by one of them is a trusted root. */
+  rootAccounts: ReadonlySet<string>;
+  /** URL templates with `{digest}`, tried in order: where a root document is fetched by its digest. */
+  rootDocuments: readonly string[];
+  /** Host patterns an accreditor's status origin must match (`host` or `*.suffix`). Empty: any public https host. */
+  statusHosts: readonly string[];
+  deniedRoots: ReadonlySet<string>;
+  /** Lowercase CAIP-10 accounts whose status signer is never discovered: with no pin, their links cannot be judged. */
+  deniedAccreditors: ReadonlySet<string>;
 }
 
 export interface SettingsEnv {
@@ -47,6 +70,7 @@ export interface SettingsEnv {
   ACCREDITATION_ROOTS?: string;
   ACCREDITATION_DOCUMENTS?: string;
   ACCREDITOR_STATUS?: string;
+  ACCREDITATION_ANCHORS?: string;
 }
 
 export class SettingsError extends Error {
@@ -77,6 +101,54 @@ export function pinnedOrigin(value: unknown): string | null {
   return url.origin;
 }
 
+function rootTemplate(value: unknown): string {
+  if (typeof value !== 'string' || !value.includes('{digest}')) throw new SettingsError('a root document source needs {digest}');
+  const probe = value.replaceAll('{digest}', '0x' + '1'.repeat(64));
+  let url: URL;
+  try { url = new URL(probe); } catch { throw new SettingsError('a root document source is not a URL'); }
+  if (url.href !== probe || url.search || url.hash || pinnedOrigin(url.origin) === null) throw new SettingsError('a root document source must be a plain https URL');
+  if (new URL(value.replaceAll('{digest}', 'x')).origin !== url.origin || /[{}]/.test(url.origin)) throw new SettingsError('a root document source may vary only in its path');
+  return value;
+}
+
+const HOST_PATTERN = /^(\*\.)?(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+/** Does `origin` (already a `pinnedOrigin`) match one of the patterns? No patterns: every public origin does. */
+export function statusHostAllowed(origin: string, patterns: readonly string[]): boolean {
+  if (patterns.length === 0) return true;
+  const host = new URL(origin).hostname;
+  return patterns.some((p) => (p.startsWith('*.') ? host.endsWith(p.slice(1)) && host.length > p.length - 1 : host === p));
+}
+
+function parseAnchors(text: string | undefined): Anchors | undefined {
+  if (text === undefined || !text.trim()) return undefined;
+  const a = json(text, 'ACCREDITATION_ANCHORS');
+  if (!record(a) || !keys(a, 'rootAccounts', 'rootDocuments', 'statusHosts', 'denied')) throw new SettingsError('ACCREDITATION_ANCHORS has an unknown member');
+  const list = (v: unknown, max: number, what: string): unknown[] => {
+    if (v === undefined) return [];
+    if (!Array.isArray(v) || v.length > max) throw new SettingsError(what + ' is a list of at most ' + max);
+    return v;
+  };
+  const accounts = (v: unknown, max: number, what: string) => new Set(list(v, max, what).map((x) => {
+    if (typeof x !== 'string' || !ACCOUNT.test(x)) throw new SettingsError(what + ' holds eip155 accounts in lowercase');
+    return x;
+  }));
+  const rootAccounts = accounts(a.rootAccounts, 8, 'rootAccounts');
+  if (rootAccounts.size < 1) throw new SettingsError('ACCREDITATION_ANCHORS names at least one root account');
+  const rootDocuments = list(a.rootDocuments, 8, 'rootDocuments').map(rootTemplate);
+  if (rootDocuments.length < 1) throw new SettingsError('ACCREDITATION_ANCHORS names at least one root document source');
+  const statusHosts = list(a.statusHosts, 16, 'statusHosts').map((x) => {
+    if (typeof x !== 'string' || !HOST_PATTERN.test(x)) throw new SettingsError('a status host is a DNS name or *.suffix');
+    return x;
+  });
+  const denied = a.denied === undefined ? {} : a.denied;
+  if (!record(denied) || !keys(denied, 'roots', 'accreditors')) throw new SettingsError('denied is { roots, accreditors }');
+  const deniedRoots = new Set(list(denied.roots, 64, 'denied.roots').map((x) => {
+    if (typeof x !== 'string' || !HEX32.test(x)) throw new SettingsError('denied.roots holds digests');
+    return x;
+  }));
+  return { rootAccounts, rootDocuments, statusHosts, deniedRoots, deniedAccreditors: accounts(denied.accreditors, 64, 'denied.accreditors') };
+}
+
 function documentTemplate(value: unknown): string {
   if (typeof value !== 'string' || !value.includes('{uid}') || !value.includes('{chainId}')) throw new SettingsError('a document source needs {chainId} and {uid}');
   const probe = value.replaceAll('{chainId}', '1').replaceAll('{uid}', '0x' + '1'.repeat(64));
@@ -85,6 +157,15 @@ function documentTemplate(value: unknown): string {
   if (url.href !== probe || url.search || url.hash || pinnedOrigin(url.origin) === null) throw new SettingsError('a document source must be a plain https URL');
   if (new URL(value.replaceAll('{chainId}', '1').replaceAll('{uid}', 'x')).origin !== url.origin || /[{}]/.test(url.origin)) throw new SettingsError('a document source may vary only in its path');
   return value;
+}
+
+/** The shape of a signed status key facet for the agent at `address` (lowercase). Proves nothing: the chain does. */
+export function signedStatusFacet(signer: unknown, address: string): signer is SignedStatusFacet {
+  return record(signer) && keys(signer, 'facet', 'facetHash', 'signature') && record(signer.facet) &&
+    signer.facet.type === 'IssuerKeyFacetV1' && signer.facet.subjectAgent === address &&
+    typeof signer.facet.keyId === 'string' && !!signer.facet.keyId && typeof signer.facet.suite === 'string' &&
+    typeof signer.facetHash === 'string' && /^sha256:[0-9a-f]{64}$/.test(signer.facetHash) &&
+    typeof signer.signature === 'string' && /^0x([0-9a-f]{2})+$/.test(signer.signature);
 }
 
 export function parseSettings(env: SettingsEnv): Settings {
@@ -103,9 +184,12 @@ export function parseSettings(env: SettingsEnv): Settings {
     chains.set(c.chainId as number, c as unknown as ChainSetting);
   }
 
+  const anchors = parseAnchors(env.ACCREDITATION_ANCHORS);
+  const optional = (text: string | undefined, name: string, empty: unknown) => (anchors && (text === undefined || !text.trim()) ? empty : json(text, name));
+
   const roots = new Map<Hex32, RootAuthorizationV1>();
-  const rawRoots = json(env.ACCREDITATION_ROOTS, 'ACCREDITATION_ROOTS');
-  if (!Array.isArray(rawRoots) || rawRoots.length < 1 || rawRoots.length > 8) throw new SettingsError('ACCREDITATION_ROOTS is a list of one to eight roots');
+  const rawRoots = optional(env.ACCREDITATION_ROOTS, 'ACCREDITATION_ROOTS', []);
+  if (!Array.isArray(rawRoots) || rawRoots.length < (anchors ? 0 : 1) || rawRoots.length > 8) throw new SettingsError('ACCREDITATION_ROOTS is a list of one to eight roots');
   for (const r of rawRoots) {
     if (!record(r) || !keys(r, 'digest', 'document') || typeof r.digest !== 'string' || !HEX32.test(r.digest) || !record(r.document)) throw new SettingsError('a root is { digest, document }');
     const document = r.document as unknown as RootAuthorizationV1;
@@ -123,19 +207,19 @@ export function parseSettings(env: SettingsEnv): Settings {
   const documents = rawDocuments.map(documentTemplate);
 
   const accreditors = new Map<string, AccreditorSetting>();
-  const rawStatus = json(env.ACCREDITOR_STATUS, 'ACCREDITOR_STATUS');
+  const rawStatus = optional(env.ACCREDITOR_STATUS, 'ACCREDITOR_STATUS', {});
   if (!record(rawStatus) || Object.keys(rawStatus).length > 64) throw new SettingsError('ACCREDITOR_STATUS is a map by accreditor account');
   for (const [account, value] of Object.entries(rawStatus)) {
     if (!ACCOUNT.test(account) || !record(value) || !keys(value, 'origin', 'signer')) throw new SettingsError('an accreditor is { origin, signer } under its eip155 account');
     const origin = pinnedOrigin(value.origin);
     const signer = value.signer as SignedStatusFacet;
     const address = account.slice(account.lastIndexOf(':') + 1);
-    if (!origin || !record(signer) || !keys(signer, 'facet', 'facetHash', 'signature') || !record(signer.facet) ||
-        signer.facet.type !== 'IssuerKeyFacetV1' || signer.facet.subjectAgent !== address ||
-        typeof signer.facet.keyId !== 'string' || !signer.facet.keyId || typeof signer.facet.suite !== 'string' ||
-        typeof signer.facetHash !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(signer.facetHash) ||
-        typeof signer.signature !== 'string' || !/^0x([0-9a-f]{2})+$/.test(signer.signature)) throw new SettingsError('an accreditor status signer is not valid');
+    if (!origin || !signedStatusFacet(signer, address)) throw new SettingsError('an accreditor status signer is not valid');
     accreditors.set(account, { origin, signer });
   }
-  return { chains, roots, documents, accreditors };
+  if (anchors) {
+    for (const digest of roots.keys()) if (anchors.deniedRoots.has(digest)) throw new SettingsError('a root is both pinned and denied');
+    for (const account of accreditors.keys()) if (anchors.deniedAccreditors.has(account)) throw new SettingsError('an accreditor is both pinned and denied');
+  }
+  return { chains, roots, documents, accreditors, ...(anchors ? { anchors } : {}) };
 }

@@ -64,9 +64,29 @@ So with the root account deployed on the town chain, the root document and the t
 | `ACCREDITATION_ROOTS` | var (JSON list) | `{ digest, document }` per root. The document must be a valid `RootAuthorizationV1` and hash to the digest, or the service answers nothing. |
 | `ACCREDITATION_DOCUMENTS` | var (JSON list) | where link documents are fetched: https URL templates with `{chainId}` and `{uid}` in the path, tried in order |
 | `ACCREDITOR_STATUS` | var (JSON map) | per accreditor account (`eip155:<chain>:<address>`): `origin` (`https://<host>`, where its status lists are and the host of its issuer DID) and `signer` (its signed status key facet) |
+| `ACCREDITATION_ANCHORS` | var (JSON), optional | `{ rootAccounts, rootDocuments, statusHosts?, denied? }`: see **Anchors**. With it, `ACCREDITATION_ROOTS` and `ACCREDITOR_STATUS` may be left out. |
 | `RPC_URL` | secret | the town chain's reader with this Worker's own read-only app token |
 | `TOWN_FINALITY` | service binding | the town's `town-finality` Worker |
 | `DECISIONS` | Durable Object `AccreditationDecisions` | one instance per question |
+
+### Anchors
+
+A town signs one root authorization per estate, and each estate's accreditor has a status signer of its own. Listing them in `ACCREDITATION_ROOTS` and `ACCREDITOR_STATUS` makes this service's settings grow with the town (one Cloudflare setting holds about three estates) and needs a deploy of this shared service for every new estate. `ACCREDITATION_ANCHORS` pins what does not change instead:
+
+| member | what it pins |
+| --- | --- |
+| `rootAccounts` | 1–8 lowercase `eip155:<chain>:<address>` accounts. A root authorization issued by one of them is a trusted root. |
+| `rootDocuments` | 1–8 https URL templates with `{digest}`: where the root document for the digest a question names is fetched. |
+| `statusHosts` | optional host names or `*.suffix` patterns an accreditor's status origin must match. Left out: any public https host. |
+| `denied` | optional `{ roots: [digest…], accreditors: [account…] }`: never used, whatever is published. |
+
+Nothing a source returns is trusted:
+
+- **A root** is used only when the document hashes to the digest asked about, its issuer is its subject, and that account is in `rootAccounts`. The walk then checks its signature at that account, its validity and its status, as for a pinned root. No such document: `untrusted_root`, asked again after two minutes.
+- **An accreditor's status origin** is the one in the links it issued: every list of a link must be at `<origin>/a/<the issuer's address>/status/…`. The walk checks the link's signature before it uses the origin.
+- **An accreditor's status signer** is read from `<origin>/a/<address>/status-signer.json` (`{ facet, facetHash, signature }`) and proven exactly as a pinned one: its hash, the agent's signature at the final block, and its live anchor on the agent's chain.
+
+A source can therefore withhold a document, which answers `untrusted_root` or `indeterminate`, and never make anything trusted. What this changes is who admits an estate: with pinned lists the operator of this service does, one deploy each; with anchors the holder of the root account does, by signing. `denied` is how the operator still says no. A pinned root or accreditor is used as before and is never looked up.
 
 A link document is public and its digest is on chain, so a source is not trusted: a document is used only when it hashes to the anchor's `credentialHash`. A fetch never follows a redirect, is capped at 64 KiB (a status list at 1 MiB) and times out after 8 seconds.
 

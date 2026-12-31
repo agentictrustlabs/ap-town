@@ -8,13 +8,16 @@
 import { resolveAccreditation, type AccreditationResult, type IssuerTrustChain } from '@agenticprimitives/issuer-trust';
 import type { Heads, Walked, WalkPort } from './decisions.js';
 import { pinnedDocuments, type DocumentCache } from './documents.js';
+import { trustedRoot, type RootCache } from './roots.js';
 import type { Fetcher } from './net.js';
 import type { AccreditationQuestion, BlockRef } from './question.js';
-import type { ChainSetting, Settings } from './settings.js';
+import { pinnedOrigin, statusHostAllowed, type ChainSetting, type Settings } from './settings.js';
 import { pinnedAccreditorStatus } from './status.js';
 
 /** A finalized block's timestamp may be this far ahead of this service's clock. */
 const MAX_BLOCK_AHEAD_SECONDS = 120;
+/** How long "no such root" is kept before the sources are asked again. */
+export const UNKNOWN_ROOT_SECONDS = 120;
 
 export interface WalkDeps {
   settings: Settings;
@@ -28,6 +31,7 @@ export interface WalkDeps {
   now(): number;
   fetcher: Fetcher;
   documents?: DocumentCache;
+  roots?: RootCache;
 }
 
 /** A public answer never carries an address a node error may have printed. */
@@ -68,7 +72,37 @@ export function createWalk(deps: WalkDeps): WalkPort {
         readers.set(chainId, made);
         return made;
       };
-      const root = settings.roots.get(question.rootDigest);
+      const root = await trustedRoot(settings, question.rootDigest, deps.fetcher, deps.roots);
+      // No such root from a pinned account: answered before any chain is read. It is asked again soon, because a
+      // new estate's root document may be published a moment after its first question.
+      if (!root) return { result: { decision: 'not_accredited', path: [], reason: 'untrusted_root', detail: 'not a root this town has pinned or anchored' }, judgedAt: at, blocks: [], ends: [at + UNKNOWN_ROOT_SECONDS] };
+      // The status origin of an accreditor the operator did not pin is the one in the links it issued: every list
+      // of a link must be under `<origin>/a/<the issuer's address>/status/`, on a host the operator allows. It is read
+      // before the walk has judged the document, which is safe: the walk checks the issuer's signature before it
+      // asks for the origin, a document that fails stops the walk, and nothing here outlives this walk.
+      const discovered = new Map<string, string>();
+      const anchors = settings.anchors;
+      const seen = !anchors ? undefined : (document: { issuer?: unknown; credentialStatus?: readonly { statusListCredential?: unknown }[] }) => {
+        const issuer = typeof document.issuer === 'string' ? document.issuer.toLowerCase() : '';
+        const address = issuer.slice(issuer.lastIndexOf(':') + 1);
+        if (!/^eip155:[1-9][0-9]{0,17}:0x[0-9a-f]{40}$/.test(issuer) || settings.accreditors.has(issuer) || discovered.has(issuer) || anchors.deniedAccreditors.has(issuer)) return;
+        const lists = document.credentialStatus;
+        if (!Array.isArray(lists) || lists.length < 1) return;
+        let origin: string | null = null;
+        for (const entry of lists) {
+          let url: URL;
+          try { url = new URL(String(entry.statusListCredential)); } catch { return; }
+          const here = pinnedOrigin(url.origin);
+          if (!here || (origin !== null && here !== origin) || !url.pathname.startsWith('/a/' + address + '/status/')) return;
+          origin = here;
+        }
+        if (origin && statusHostAllowed(origin, anchors.statusHosts)) discovered.set(issuer, origin);
+      };
+      // One object, read by the walk at each link AFTER that link's document was fetched: a pinned origin, else the
+      // discovered one.
+      const statusOrigins: Record<string, string> = new Proxy({}, {
+        get: (_, account) => (typeof account === 'string' ? settings.accreditors.get(account.toLowerCase())?.origin ?? discovered.get(account.toLowerCase()) : undefined),
+      });
       const result: AccreditationResult = await resolveAccreditation({
         issuer: question.issuer,
         accreditation: question.accreditation,
@@ -78,10 +112,11 @@ export function createWalk(deps: WalkDeps): WalkPort {
         // Exactly the root asked about, and only if the operator pinned it.
         trustedRoots: root ? [root] : [],
         chains: async (chainId) => reader(chainId),
-        documents: pinnedDocuments(settings.documents, deps.fetcher, deps.documents),
-        statusOrigins: Object.fromEntries([...settings.accreditors].map(([account, a]) => [account, a.origin])),
+        documents: pinnedDocuments(settings.documents, deps.fetcher, deps.documents, seen),
+        statusOrigins,
         status: pinnedAccreditorStatus({
           accreditors: settings.accreditors,
+          ...(anchors ? { anchors, discovered } : {}),
           chain: async (chainId) => {
             const c = reader(chainId);
             if (!c) throw new Error('no reader for chain ' + chainId);

@@ -53,7 +53,9 @@ export function createService(deps: ServiceDeps) {
     if (Math.abs(question.at - Math.floor(deps.now() / 1000)) > MAX_CLOCK_SKEW_SECONDS) return refused('query_invalid', 'at: every link is judged now, by this service\'s clock');
     let settings: Settings;
     try { settings = deps.settings(); } catch { return undecided('chain_unavailable', 'this service is not configured'); }
-    if (!settings.roots.has(question.rootDigest)) return refused('untrusted_root', 'not a root this town has pinned');
+    // Without anchors a digest the operator has not pinned is refused here, without one read. With anchors the root
+    // may be any document a pinned root account issued, so the walk looks for it; a denied digest is still refused here.
+    if (!settings.roots.has(question.rootDigest) && (!settings.anchors || settings.anchors.deniedRoots.has(question.rootDigest))) return refused('untrusted_root', 'not a root this town has pinned');
     if (!settings.chains.has(question.accreditation.chainId)) return undecided('chain_unavailable', 'no reader for chain ' + question.accreditation.chainId);
     try {
       return await deps.decide(question);
@@ -90,6 +92,7 @@ export function createService(deps: ServiceDeps) {
           chains: [...s.chains.values()].map((c) => ({ chainId: c.chainId, attestationRegistry: c.attestationRegistry, agentProfileResolver: c.agentProfileResolver, finality: c.finality, maxFinalizedAgeSeconds: c.maxFinalizedAgeSeconds })),
           documents: s.documents,
           accreditors: [...s.accreditors].map(([account, a]) => ({ account, origin: a.origin, statusKey: a.signer.facet.keyId, facetHash: a.signer.facetHash })),
+          ...(s.anchors ? { anchors: { rootAccounts: [...s.anchors.rootAccounts], rootDocuments: s.anchors.rootDocuments, statusHosts: s.anchors.statusHosts, denied: { roots: [...s.anchors.deniedRoots], accreditors: [...s.anchors.deniedAccreditors] } } } : {}),
         });
       }
       return reply({ error: 'not_found' }, 404);
