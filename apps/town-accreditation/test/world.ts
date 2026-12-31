@@ -157,7 +157,23 @@ export class World {
     this.keys.set(caip(chainId, a), key);
     return key;
   }
-  listUrl = (a: Agent, purpose: 'revocation' | 'suspension') => `${STATUS}/${a.address}/${purpose}/0`;
+  /** True: lists are where a real status host serves them (`/a/<address>/status/<purpose>.jwt`), as discovery needs. */
+  hosted = false;
+  listUrl = (a: Agent, purpose: 'revocation' | 'suspension') => this.hosted ? `${STATUS}/a/${a.address.toLowerCase()}/status/${purpose}.jwt` : `${STATUS}/${a.address}/${purpose}/0`;
+  /** Publish what anchors read: the root document by digest, and each accreditor's signed status key facet. */
+  publishAnchored(roots: RootAuthorizationV1[]): void {
+    for (const r of roots) this.served.set(`${DOCS}/roots/${rootAuthorizationDigest(r)}.json`, JSON.stringify(r));
+    for (const k of this.keys.values()) this.served.set(`${STATUS}/a/${k.agent.address.toLowerCase()}/status-signer.json`, JSON.stringify(k.signed));
+  }
+  /** Settings with anchors and nothing pinned: the root account, where roots are fetched, and no accreditor. */
+  anchored(rootAccounts: string[], over: { chains?: number[]; statusHosts?: string[]; denied?: { roots?: string[]; accreditors?: string[] }; pinnedRoots?: RootAuthorizationV1[] } = {}): Settings {
+    return parseSettings({
+      ACCREDITATION_CHAINS: JSON.stringify((over.chains ?? [TOWN_CHAIN]).map((chainId) => ({ chainId, deploymentEpoch: EPOCH, rpc: 'RPC_URL', finality: 'TOWN_FINALITY', attestationRegistry: REGISTRY, agentProfileResolver: PROFILE, maxFinalizedAgeSeconds: MAX_AGE }))),
+      ACCREDITATION_DOCUMENTS: JSON.stringify([`${DOCS}/accreditations/{chainId}/{uid}.json`]),
+      ...(over.pinnedRoots ? { ACCREDITATION_ROOTS: JSON.stringify(over.pinnedRoots.map((document) => ({ digest: rootAuthorizationDigest(document), document }))) } : {}),
+      ACCREDITATION_ANCHORS: JSON.stringify({ rootAccounts: rootAccounts.map((a) => a.toLowerCase()), rootDocuments: [`${DOCS}/roots/{digest}.json`], ...(over.statusHosts ? { statusHosts: over.statusHosts } : {}), ...(over.denied ? { denied: over.denied } : {}) }),
+    });
+  }
   /** Sign and serve both of an accreditor's lists as they stand. */
   async publish(account: string, window: { validFrom?: number; validUntil?: number; signWith?: StatusKey } = {}): Promise<void> {
     const key = this.keys.get(account)!;
@@ -235,8 +251,9 @@ function signer(chainId: number, a: Agent) {
  * By default all on the town chain (the root account deployed there). `rootChain: COMMONS` puts the root and the
  * town's own account and link on a second chain, as Ring 0's fixture does.
  */
-export async function fourLinkChain(opts: { rootChain?: number; leafValidUntil?: number; rootValidUntil?: number; issuerType?: string | null } = {}) {
+export async function fourLinkChain(opts: { hosted?: boolean; rootChain?: number; leafValidUntil?: number; rootValidUntil?: number; issuerType?: string | null } = {}) {
   const world = new World();
+  world.hosted = !!opts.hosted;
   const upper = opts.rootChain ?? TOWN_CHAIN;
   const root = world.register(agent(), 'service');
   const town = world.register(agent(), 'service');

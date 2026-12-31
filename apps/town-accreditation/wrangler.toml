@@ -10,6 +10,8 @@
 #   ACCREDITATION_ROOTS     — var, JSON: the root documents this town answers for, each with its pinned digest
 #   ACCREDITATION_DOCUMENTS — var, JSON: where link documents are fetched ({chainId}, {uid} in the path)
 #   ACCREDITOR_STATUS       — var, JSON: each accreditor's status origin and signed status key facet
+#   ACCREDITATION_ANCHORS   — var, JSON, optional: the root accounts and where roots are fetched; with it the two
+#                             lists above need not name every estate (README, "Anchors")
 #   RPC_URL                 — SECRET: the town chain's reader, with this Worker's own read-only app token
 #                             (apps/chain-gateway/README.md; `wrangler secret put RPC_URL --env <env>`)
 #   TOWN_FINALITY           — service binding to the town's `town-finality` Worker: the verified final block

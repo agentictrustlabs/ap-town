@@ -19,7 +19,20 @@ const digestOf = (doc: unknown): string | null => {
   try { return credentialDigestOf(doc as object).toLowerCase(); } catch { return null; }
 };
 
-export function pinnedDocuments(templates: readonly string[], fetcher: Fetcher, cache?: DocumentCache): AccreditationDocumentSource {
+/**
+ * `seen` is told every document handed to the walk, before the walk has judged it. It is for discovery only (the
+ * status origin an accreditor names in its own link); the walk decides whether the document counts.
+ */
+export function pinnedDocuments(templates: readonly string[], fetcher: Fetcher, cache?: DocumentCache, seen?: (document: AccreditationV1) => void): AccreditationDocumentSource {
+  const read = readDocuments(templates, fetcher, cache);
+  return async (reference) => {
+    const document = await read(reference);
+    if (document) seen?.(document);
+    return document;
+  };
+}
+
+function readDocuments(templates: readonly string[], fetcher: Fetcher, cache?: DocumentCache): AccreditationDocumentSource {
   return async ({ uid, chainId, credentialHash }) => {
     if (!/^0x[0-9a-fA-F]{64}$/.test(uid) || !/^0x[0-9a-fA-F]{64}$/.test(credentialHash) || !Number.isSafeInteger(chainId) || chainId < 1) throw new ReadFailed('not a link reference');
     const want = credentialHash.toLowerCase();
