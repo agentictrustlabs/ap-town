@@ -23,6 +23,9 @@ describe('without a token, writes go only to the contracts the town opened', () 
     const to = (addr: `0x${string}`) => me.signTransaction({ chainId: 7, nonce: 1, maxFeePerGas: 0n, maxPriorityFeePerGas: 0n, gas: 100000n, to: addr, type: 'eip1559' });
     expect(publicRefusal([{ method: 'eth_sendRawTransaction', params: [await to(NAMING)] }], t)).toBeNull();
     expect(publicRefusal([{ method: 'eth_sendRawTransaction', params: [await to(OTHER)] }], t)).toMatch(/only to/);
+    // The send that answers with its receipt is the same write: the same targets, the same refusal.
+    expect(publicRefusal([{ method: 'eth_sendRawTransactionSync', params: [await to(NAMING)] }], t)).toBeNull();
+    expect(publicRefusal([{ method: 'eth_sendRawTransactionSync', params: [await to(OTHER)] }], t)).toMatch(/only to/);
     expect(publicRefusal([{ method: 'eth_call', params: [] }, { method: 'eth_blockNumber' }], t)).toBeNull();
     expect(publicTargets(undefined).size).toBe(0);
   });

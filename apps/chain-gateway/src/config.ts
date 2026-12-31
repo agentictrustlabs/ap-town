@@ -1,7 +1,10 @@
 // Copied as-is from the live gateway (allow-list + cache TTLs). Behaviour-bearing constants — change
 // with a test.
 export const READ_METHODS = new Set(['eth_chainId','net_version','web3_clientVersion','eth_blockNumber','eth_gasPrice','eth_maxPriorityFeePerGas','eth_feeHistory','eth_getBalance','eth_getCode','eth_getStorageAt','eth_getTransactionCount','eth_call','eth_estimateGas','eth_getLogs','eth_getBlockByNumber','eth_getBlockByHash','eth_getTransactionByHash','eth_getTransactionReceipt','eth_getBlockReceipts']);
-export const WRITE_METHODS = new Set(['eth_sendRawTransaction']);
+// eth_sendRawTransactionSync (EIP-7966) is the same write, answered with its receipt once it is in a block: a
+// caller on a one-second chain gets the receipt in the reply and asks for nothing afterwards. Every rule for a write
+// applies to it unchanged.
+export const WRITE_METHODS = new Set(['eth_sendRawTransaction', 'eth_sendRawTransactionSync']);
 export const isAllowed = (m: string) => READ_METHODS.has(m) || WRITE_METHODS.has(m);
 export const isWrite = (m: string) => WRITE_METHODS.has(m);
 export const CACHE_TTL_S = (method: string, params: unknown[]): number => {

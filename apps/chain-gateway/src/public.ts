@@ -1,3 +1,4 @@
+import { isWrite } from './config';
 // PUBLIC ACCESS — a chain whose writes anyone may send to a few named contracts, with no token.
 //
 // A town can open its gateway to callers without a token (PUBLIC_TO set): they read, and they send transactions ONLY
@@ -35,7 +36,7 @@ export const publicTargets = (v: string | undefined): Set<string> =>
 /** Why a token-less batch may not go through, or null. */
 export function publicRefusal(calls: Array<{ method: string; params?: unknown[] }>, targets: Set<string>): string | null {
   for (const c of calls) {
-    if (c.method !== 'eth_sendRawTransaction') continue;
+    if (!isWrite(c.method)) continue;
     const to = rawTxTo(String(c.params?.[0] ?? ''));
     if (!to || !targets.has(to)) return `without a token, transactions go only to ${[...targets].join(', ')}`;
   }

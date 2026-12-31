@@ -2,15 +2,17 @@ import { describe, it, expect } from 'vitest';
 import { READ_METHODS, WRITE_METHODS, isAllowed, isWrite, CACHE_TTL_S, injectEstimateGasCap, type Rpc } from '../src/config';
 
 describe('method allow-list', () => {
-  it('reads + the single write are allowed; everything else is not', () => {
+  it('reads + the write (plain, and answered with its receipt) are allowed; everything else is not', () => {
     expect(isAllowed('eth_call')).toBe(true);
     expect(isAllowed('eth_sendRawTransaction')).toBe(true);
     expect(isWrite('eth_sendRawTransaction')).toBe(true);
+    expect(isAllowed('eth_sendRawTransactionSync')).toBe(true);
+    expect(isWrite('eth_sendRawTransactionSync')).toBe(true);
     expect(isWrite('eth_call')).toBe(false);
     for (const m of ['admin_peers', 'debug_traceTransaction', 'qbft_getValidatorsByBlockNumber', 'eth_sendTransaction', 'eth_accounts', 'personal_sign', 'txpool_content']) {
       expect(isAllowed(m)).toBe(false);
     }
-    expect(WRITE_METHODS.size).toBe(1);
+    expect(WRITE_METHODS.size).toBe(2);
     expect(READ_METHODS.has('eth_getLogs')).toBe(true);
   });
 });
